@@ -1,0 +1,54 @@
+name: VisionWorker
+options:
+  minimumXcodeGenVersion: 2.42.0
+  xcodeVersion: "16.0"
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: pt-BR
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  VisionWorker:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: br.com.visionworker.app
+        PRODUCT_NAME: VisionWorker
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: Resources/Info.plist
+        SUPPORTS_MACCATALYST: "NO"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
+  VisionWorkerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: VisionWorker
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: br.com.visionworker.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  VisionWorker:
+    build:
+      targets:
+        VisionWorker: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - VisionWorkerTests
+    archive:
+      config: Release

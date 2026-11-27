@@ -1,0 +1,59 @@
+# ios-vision-worker — arquitetura e regras
+
+## Escopo e dispositivo
+
+Alvo de projeto: iPhone 17 no Brasil, 512 GB de armazenamento, 8 GB de RAM,
+chip A19. Não há Mac físico: gerar o projeto por XcodeGen e compilar com
+GitHub Actions em `macos-15`. Instalação por **AltStore Classic**; AltServer
+pode rodar em Windows. Manter um único app, um único bundle ID e nenhuma
+extensão. Na conta gratuita há **3 apps ativos** (incluindo AltStore), até
+**10 App IDs registrados em 7 dias**, e renovação da assinatura a cada 7 dias.
+Não confundir o limite de apps ativos com o de App IDs.
+
+Esta entrega é somente a Fase 1: SwiftUI, HTTP na LAN, fila e conservação,
+ImageIO para metadados, proteção OLED e IPA sem assinatura. Não adicionar
+runtime Wasm, pesos de ML ou inferência nesta fase.
+
+## Arquitetura alvo
+
+- `App/`: composição e estado de apresentação isolado em `@MainActor`.
+- `Worker/`: actor `WorkerService`, fila serial FIFO com **1 job executando**,
+  capacidade limitada e máquina de estados `idle`, `busy`, `conserving`.
+  Amostrar `thermalState` e `os_proc_available_memory()`; recusar carga
+  explicitamente com HTTP **429 ou 503**, JSON e `Retry-After`. A Fase 1 usa
+  503 para conservação e fila cheia. A conservação prevalece sobre `busy`.
+- `HTTP/`: `NWListener`, HTTP/1.1 mínimo, limites de conexões/corpo/cabeçalhos,
+  timeouts e roteamento, sem trabalho pesado na fila de rede.
+- `Pipeline/`: execução fora da main thread. ImageIO lê metadados sem
+  decodificar o bitmap. Aceleração futura: ImageIO, vImage e Metal atrás de
+  interfaces isoladas. Medir duração real e atualizar EMA para `estimated_ms`.
+- `Runtime/`: contrato de etapas modulares WebAssembly; escolher WasmKit ou
+  wasm3 em fase futura. O stub declara `not_implemented`, sem simular inferência.
+- `Models/`: contrato de cache com **1 slot ativo**; liberar explicitamente o
+  modelo anterior antes de carregar outro. Teto de planejamento de **~4,5 GB
+  de RAM para o processo inteiro**, sujeito ao limite real imposto pelo iOS.
+  Nunca interpretar esse teto como memória garantida. Fase 1 não carrega modelos.
+- `UI/`: fundo preto, brilho baixo temporário, deslocamento suave de pixels a
+  cada 30 segundos e `UIApplication.shared.isIdleTimerDisabled = true` apenas
+  enquanto o servidor estiver ativo em primeiro plano. Restaurar brilho e
+  temporizador ao parar ou ir ao background. Pixel shift reduz exposição fixa;
+  não oferece garantia contra burn-in.
+
+## Regras para alterações
+
+1. Manter sempre compilável por `xcodebuild`, inclusive Release para dispositivo,
+   com `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""`.
+   `project.yml` é a fonte de verdade; não editar `.xcodeproj` manualmente.
+2. Nunca bloquear a main thread com I/O, parsing de imagens, inferência ou Wasm.
+   A UI publica snapshots; a admissão e a fila pertencem ao actor do worker.
+3. Manter os módulos isolados por contratos pequenos. Um actor pode reentrar
+   durante `await`; preservar o dreno explícito da FIFO para impedir paralelismo.
+4. Revalidar conservação na admissão e antes de executar cada job; não acumular
+   trabalho sem limite. Liberar dados e modelos explicitamente ao cancelar.
+5. Manter `active_model` nulo até existir um modelo realmente carregado. Métricas
+   devem representar medições, nunca números fictícios de benchmark.
+6. Não adicionar entitlements privilegiados, extensões, code signing ou secrets
+   ao CI. Não prometer execução contínua em background: este é um worker de tela
+   ativa. O HTTP inicial destina-se a uma LAN confiável, sem autenticação/TLS.
+7. Validar Swift/YAML e executar os testes relevantes. O build iOS definitivo
+   precisa do SDK Apple no runner macOS; parsing no Linux não substitui esse build.

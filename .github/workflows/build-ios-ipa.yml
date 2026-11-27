@@ -1,0 +1,110 @@
+name: Build unsigned iOS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-xcodegen-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/VisionWorker/project.yml') }}
+          restore-keys: |
+            brew-xcodegen-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install XcodeGen with Homebrew
+        run: |
+          set -euo pipefail
+          if ! brew list --versions xcodegen; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Validate Swift syntax and plist
+        run: |
+          set -euo pipefail
+          xcrun swiftc -frontend -parse $(find ios/VisionWorker -name '*.swift' -print | sort)
+          plutil -lint ios/VisionWorker/Resources/Info.plist
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/VisionWorker/project.yml
+
+      - name: Run unit tests on an available iPhone simulator
+        run: |
+          set -euo pipefail
+          SIMULATOR_ID=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          payload = json.load(sys.stdin)
+          print(next(device["udid"]
+                     for runtime, devices in payload["devices"].items() if ".iOS-" in runtime
+                     for device in devices
+                     if device.get("isAvailable") and device["name"].startswith("iPhone")))')
+          xcodebuild \
+            -project ios/VisionWorker/VisionWorker.xcodeproj \
+            -scheme VisionWorker \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/TestDerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            test
+
+      - name: Build Release for iPhone without signing
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/VisionWorker/VisionWorker.xcodeproj \
+            -scheme VisionWorker \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos/VisionWorker.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/VisionWorker"
+          mkdir -p build/ipa/Payload
+          ditto "$APP_PATH" build/ipa/Payload/VisionWorker.app
+          cd build/ipa
+          /usr/bin/zip -q -r -y ../VisionWorker-unsigned.ipa Payload
+          unzip -t ../VisionWorker-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionWorker-unsigned
+          path: build/VisionWorker-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
