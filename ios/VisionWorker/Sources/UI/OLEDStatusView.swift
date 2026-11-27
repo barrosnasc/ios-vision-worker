@@ -24,6 +24,9 @@ struct OLEDStatusView: View {
                 line("Fila", String(appState.snapshot?.queueDepth ?? 0))
                 line("Jobs concluídos", String(appState.snapshot?.completedJobs ?? 0))
                 line("Jobs com falha", String(appState.snapshot?.failedJobs ?? 0))
+                if let estimate = appState.snapshot?.estimatedMS {
+                    line("Estimativa (último perfil)", String(format: "%.1f ms", estimate))
+                }
                 Text("Mantenha esta tela aberta na rede local.")
                     .font(.caption2).padding(.top, 12)
             }

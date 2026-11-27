@@ -7,12 +7,14 @@ final class ImageIOPipelineTests: XCTestCase {
         let png = try XCTUnwrap(Data(base64Encoded:
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX2kAAAAASUVORK5CYII="
         ))
-        let result = try await ImageIOPipeline().execute(imageData: png)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let pipeline = ImageIOPipeline(wasm: MetadataWasmRuntime(localModule: missing, bundledModule: nil))
+        let result = try await pipeline.execute(imageData: png)
         XCTAssertEqual(result.image.width, 1)
         XCTAssertEqual(result.image.height, 1)
         XCTAssertEqual(result.image.format, "public.png")
         XCTAssertGreaterThanOrEqual(result.metadataMS, 0)
-        XCTAssertEqual(result.wasm.status, "not_implemented")
+        XCTAssertEqual(result.wasm.status, "fallback")
     }
 
     func testRejectsNonImageData() async {

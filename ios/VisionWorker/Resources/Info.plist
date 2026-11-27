@@ -39,6 +39,12 @@
     <array>
         <string>_visionworker._tcp</string>
     </array>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+    <key>WorkerCalibrationSamples</key>
+    <integer>3</integer>
     <key>WorkerPort</key>
     <integer>8085</integer>
 </dict>

@@ -156,7 +156,7 @@ private final class HTTPConnection: @unchecked Sendable {
                 if let request = try self.parser.append(data ?? Data()) {
                     self.armTimeout(seconds: 60)
                     self.requestTask = Task { [weak self, worker = self.worker] in
-                        let response = await Self.route(request, worker: worker)
+                        let response = await PipelineRouter.route(request, worker: worker)
                         guard !Task.isCancelled, let self else { return }
                         self.queue.async { self.send(response) }
                     }
@@ -186,37 +186,5 @@ private final class HTTPConnection: @unchecked Sendable {
         armTimeout(seconds: 5)
         // Retenção até completar envio inclusive nas respostas de sobrecarga.
         connection.send(content: response.wireData, completion: .contentProcessed { [self] _ in cancel() })
-    }
-
-    private static func route(_ request: HTTPRequest, worker: WorkerService) async -> HTTPResponse {
-        switch (request.method, request.path) {
-        case ("GET", "/health"):
-            return .json(await worker.snapshot())
-        case ("POST", "/pipelines/run"):
-            let contentType = request.headers["content-type"]?.lowercased() ?? ""
-            guard contentType.hasPrefix("image/") || contentType == "application/octet-stream" else {
-                return .failure(415, code: "unsupported_media_type", message: "Envie bytes de imagem com Content-Type: image/*.")
-            }
-            guard !request.body.isEmpty else {
-                return .failure(400, code: "empty_image", message: "Envie uma imagem no corpo.")
-            }
-            do {
-                return .json(try await worker.run(imageData: request.body))
-            } catch let rejection as WorkerRejection {
-                return .failure(
-                    503, code: rejection.code, message: rejection.message, retryAfter: rejection.retryAfter
-                )
-            } catch PipelineError.invalidImage {
-                return .failure(422, code: "invalid_image", message: "ImageIO não reconheceu metadados válidos.")
-            } catch {
-                return .failure(500, code: "pipeline_failed", message: "Falha ao executar o pipeline.")
-            }
-        case (_, "/health"), (_, "/pipelines/run"):
-            var response = HTTPResponse.failure(405, code: "method_not_allowed", message: "Método não permitido.")
-            response.headers["Allow"] = request.path == "/health" ? "GET" : "POST"
-            return response
-        default:
-            return .failure(404, code: "not_found", message: "Rota inexistente.")
-        }
     }
 }

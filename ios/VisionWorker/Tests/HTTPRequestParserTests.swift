@@ -27,7 +27,7 @@ final class HTTPRequestParserTests: XCTestCase {
     func testHealthContractIncludesNullModelAndEstimate() throws {
         let response = HTTPResponse.json(WorkerSnapshot(
             status: "ok", state: .idle, thermalState: .nominal, availableMemoryMB: 1_024,
-            queueDepth: 0, activeModel: nil, completedJobs: 0, failedJobs: 0, estimatedMS: nil
+            queueDepth: 0, activeModel: nil, completedJobs: 0, failedJobs: 0, estimatedMS: nil, confidence: nil
         ))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
         XCTAssertTrue(object["active_model"] is NSNull)

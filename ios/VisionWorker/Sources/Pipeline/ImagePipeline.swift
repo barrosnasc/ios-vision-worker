@@ -24,7 +24,9 @@ enum PipelineError: Error {
 
 struct ImageIOPipeline: ImagePipeline {
     private let queue = DispatchQueue(label: "br.com.visionworker.imageio", qos: .utility)
-    private let wasm: any WasmRuntime = StubWasmRuntime()
+    let wasm: any WasmRuntime
+
+    init(wasm: any WasmRuntime = MetadataWasmRuntime()) { self.wasm = wasm }
 
     func execute(imageData: Data) async throws -> PipelineOutput {
         let (metadata, milliseconds): (ImageMetadata, Double) = try await withCheckedThrowingContinuation {

@@ -1,4 +1,8 @@
 name: VisionWorker
+packages:
+  WasmKit:
+    url: https://github.com/swiftwasm/WasmKit.git
+    exactVersion: 0.2.2
 options:
   minimumXcodeGenVersion: 2.42.0
   xcodeVersion: "16.0"
@@ -17,9 +21,14 @@ settings:
 targets:
   VisionWorker:
     type: application
+    dependencies:
+      - package: WasmKit
     platform: iOS
     sources:
       - path: Sources
+      - path: Resources
+        excludes: [Info.plist]
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: br.com.visionworker.app

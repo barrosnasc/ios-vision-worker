@@ -10,9 +10,9 @@ extensão. Na conta gratuita há **3 apps ativos** (incluindo AltStore), até
 **10 App IDs registrados em 7 dias**, e renovação da assinatura a cada 7 dias.
 Não confundir o limite de apps ativos com o de App IDs.
 
-Esta entrega é somente a Fase 1: SwiftUI, HTTP na LAN, fila e conservação,
-ImageIO para metadados, proteção OLED e IPA sem assinatura. Não adicionar
-runtime Wasm, pesos de ML ou inferência nesta fase.
+A Fase 2 acrescenta estimativas persistentes e validação modular Wasm ao worker
+ImageIO. O build resolve WasmKit pelo SwiftPM via XcodeGen no runner macos-15.
+Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 
 ## Arquitetura alvo
 
@@ -20,19 +20,23 @@ runtime Wasm, pesos de ML ou inferência nesta fase.
 - `Worker/`: actor `WorkerService`, fila serial FIFO com **1 job executando**,
   capacidade limitada e máquina de estados `idle`, `busy`, `conserving`.
   Amostrar `thermalState` e `os_proc_available_memory()`; recusar carga
-  explicitamente com HTTP **429 ou 503**, JSON e `Retry-After`. A Fase 1 usa
+  explicitamente com HTTP **429 ou 503**, JSON e `Retry-After`. O worker usa
   503 para conservação e fila cheia. A conservação prevalece sobre `busy`.
 - `HTTP/`: `NWListener`, HTTP/1.1 mínimo, limites de conexões/corpo/cabeçalhos,
   timeouts e roteamento, sem trabalho pesado na fila de rede.
 - `Pipeline/`: execução fora da main thread. ImageIO lê metadados sem
   decodificar o bitmap. Aceleração futura: ImageIO, vImage e Metal atrás de
   interfaces isoladas. Medir duração real e atualizar EMA para `estimated_ms`.
-- `Runtime/`: contrato de etapas modulares WebAssembly; escolher WasmKit ou
-  wasm3 em fase futura. O stub declara `not_implemented`, sem simular inferência.
+- `Worker/DurationEstimator.swift` mantém a EMA de decode/load/infer/total
+  por pipeline, modelo e faixa de bytes. Persistir atomicamente em Application
+  Support. `POST /pipelines/estimate` recebe `input_bytes`; run publica
+  `estimated_ms` e `confidence` e revalida `X-Max-Budget-MS` antes de executar.
+- `Runtime/` interpreta validate.wasm via WasmKit, sem imports do host. Usar
+  Documents antes do bundle e fallback nativo apenas para ausência de módulo.
 - `Models/`: contrato de cache com **1 slot ativo**; liberar explicitamente o
   modelo anterior antes de carregar outro. Teto de planejamento de **~4,5 GB
   de RAM para o processo inteiro**, sujeito ao limite real imposto pelo iOS.
-  Nunca interpretar esse teto como memória garantida. Fase 1 não carrega modelos.
+  Nunca interpretar esse teto como memória garantida. Fase 2 não carrega modelos.
 - `UI/`: fundo preto, brilho baixo temporário, deslocamento suave de pixels a
   cada 30 segundos e `UIApplication.shared.isIdleTimerDisabled = true` apenas
   enquanto o servidor estiver ativo em primeiro plano. Restaurar brilho e

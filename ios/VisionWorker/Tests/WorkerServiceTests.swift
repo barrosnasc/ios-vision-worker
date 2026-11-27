@@ -13,7 +13,7 @@ private actor GatedPipeline: ImagePipeline {
         }
         return PipelineOutput(
             image: ImageMetadata(width: 1, height: 1, format: "test", frameCount: 1),
-            metadataMS: 0, wasm: WasmStepResult(engine: "stub", status: "not_implemented")
+            metadataMS: 0, wasm: WasmStepResult(engine: "native", status: "fallback")
         )
     }
 
@@ -50,6 +50,33 @@ final class WorkerServiceTests: XCTestCase {
         XCTAssertEqual(snapshot.completedJobs, 2)
         XCTAssertEqual(snapshot.state, .idle)
         XCTAssertNotNil(snapshot.estimatedMS)
+    }
+
+    func testQueuedJobRechecksBudgetAfterPrecedingMeasurement() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var estimator = DurationEstimator(file: file)
+        estimator.record(StageTimes(decodeMS: 0, loadMS: 0, inferMS: 0, totalMS: 0),
+                         for: EstimateKey(inputBytes: 1))
+        let pipeline = GatedPipeline()
+        let service = WorkerService(pipeline: pipeline, estimator: estimator) {
+            ResourceSample(thermal: .nominal, availableMemoryBytes: 2_000_000_000)
+        }
+        await service.setAccepting(true)
+        let first = Task { try await service.run(imageData: Data([1])) }
+        try await waitUntil { await pipeline.started == [1] }
+        let queued = Task { try await service.run(imageData: Data([2]), maxBudgetMS: 0) }
+        try await waitUntil { await service.snapshot().queueDepth == 1 }
+        await pipeline.release()
+        _ = try await first.value
+        do {
+            _ = try await queued.value
+            XCTFail("A nova estimativa deve bloquear o segundo job")
+        } catch let rejection as WorkerRejection {
+            XCTAssertEqual(rejection.code, "budget_exceeded")
+        }
+        let started = await pipeline.started
+        XCTAssertEqual(started, [1])
     }
 
     func testConservationRejectsBeforeExecution() async {

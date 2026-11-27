@@ -1,9 +1,8 @@
 # ios-vision-worker
 
-Fase 1: app SwiftUI para iPhone, servidor HTTP na LAN, FIFO serial limitada,
-conservação térmica/de memória e tela ativa com proteção OLED. O pipeline lê
-**metadados reais** com ImageIO; Wasm e cache de modelos têm contratos/stubs,
-sem runtime WebAssembly ou modelos de ML instalados.
+Na Fase 2, o app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
+pode validá-los com uma regra WebAssembly local. O worker mantém uma FIFO serial,
+aplica limites térmicos e de memória e estima durações por perfil de entrada.
 
 Alvo de projeto: **iPhone 17, 512 GB, 8 GB de RAM, A19, no Brasil**. Deployment
 target **iOS 18.0** (também executa no iOS 26+). A compilação usa o SDK do Xcode
@@ -21,10 +20,10 @@ ios/VisionWorker/
     Worker/                       estado, recursos, FIFO e EMA
     HTTP/                         NWListener, parser HTTP e IP local
     Pipeline/                     ImageIO fora da main thread
-    Runtime/                      interface Wasm e implementação stub
+    Runtime/                      ABI de validação e interpretador WasmKit
     Models/                       contrato de cache de 1 slot; vazio nesta fase
     UI/                           OLEDStatusView
-  Tests/                          conservação, parser, FIFO e ImageIO
+  Tests/                          conservação, parser, FIFO, ImageIO, EMA, orçamento e Wasm
 scripts/validate.py               validação de sintaxe/configuração no Linux/macOS
 .github/workflows/build-ios-ipa.yml
 ```
@@ -47,7 +46,7 @@ necessário. O workflow não publica releases nem envia o app à App Store.
 ## Geração reprodutível e validação local
 
 O `.xcodeproj` é gerado e ignorado pelo controle de versão. No macOS, com Xcode e
-XcodeGen instalados:
+XcodeGen instalados, use Xcode 16+ (Swift 6) com acesso ao GitHub para resolver WasmKit 0.2.2 e suas dependências SwiftPM:
 
 ```bash
 brew install xcodegen
@@ -132,19 +131,69 @@ curl --fail-with-body --max-time 60 \
 ```
 
 `GET /health` retorna `status`, `state`, `thermal_state`, `available_memory_mb`,
-`queue_depth`, `active_model`, `completed_jobs`, `failed_jobs` e `estimated_ms`.
+`queue_depth`, `active_model`, `completed_jobs`, `failed_jobs`, `estimated_ms` e `confidence`.
 `active_model` é sempre `null` nesta fase; a estimativa começa em `null` e usa EMA
-(alpha 0,2) das execuções concluídas. A memória é reportada em MiB, apesar do nome
+(alpha 0,2) do perfil do último job concluído nesta sessão. A memória é reportada em MiB, apesar do nome
 do campo exigido `available_memory_mb`; não representa RAM física total.
 
 `POST /pipelines/run` recebe **bytes crus de uma imagem**, sem multipart ou JSON,
 com `Content-Type: image/*` ou `application/octet-stream` e `Content-Length`.
 Responde HTTP 200 após concluir o job, com `job_id`, `image` (`width`, `height`,
 `format` como UTI, `frame_count`), `metrics` (`input_bytes`, `queue_wait_ms`,
-`metadata_ms`, `execution_ms`, `total_ms`), `estimated_ms` e
-`wasm: {"engine":"stub","status":"not_implemented"}`. As durações são medidas
-com relógio monotônico; somente metadados são lidos, sem decodificação completa,
-validação de todos os pixels ou inferência. Jobs são voláteis, sem persistência.
+`metadata_ms`, `decode_ms`, `load_ms`, `infer_ms`, `execution_ms`, `total_ms`),
+`estimated_ms`, `confidence` e `wasm`. O relógio monotônico mede a leitura
+ImageIO em `decode_ms` (metadados, sem materializar o bitmap). Carga de modelo
+e inferência consomem zero nesta fase. O tempo total inclui fila e execução.
+
+### Estimar e aplicar um orçamento
+
+Consulte o perfil da imagem antes do upload informando o tamanho em bytes:
+
+```bash
+curl --json '{"input_bytes":524288}' http://192.168.1.50:8085/pipelines/estimate
+curl --fail-with-body -H 'Content-Type: image/jpeg' -H 'X-Max-Budget-MS: 250' \
+  --data-binary @foto.jpg http://192.168.1.50:8085/pipelines/run
+```
+
+A consulta retorna `estimated_ms`, `samples`, `confidence` e, após a primeira
+amostra, `stages` com a EMA de cada duração. A chave usa o pipeline `metadata`,
+modelo nulo e três faixas de entrada (até 256 KiB, até 2 MiB e acima de 2 MiB).
+O run calcula essa faixa diretamente dos bytes recebidos. O histórico fica em
+`Application Support/duration-v1.json`. Sem histórico utilizável, a previsão
+inicial é uma heurística fixa de 100 ms. A primeira medição substitui esse valor.
+`WorkerCalibrationSamples` no Info.plist controla a transição de `heuristic`
+para `calibrated` (padrão 3). O run retorna a previsão atualizada para o perfil.
+
+O teto opcional `WorkerMaxBudgetMS` no Info.plist e o orçamento do cliente
+`X-Max-Budget-MS` aceitam milissegundos. Vale o menor teto. Na admissão e antes
+de iniciar a execução, uma previsão acima do teto resulta em 503 com
+`budget_exceeded` e `Retry-After`. O orçamento compara previsões; a duração
+efetiva pode variar.
+
+### Instalar uma regra Wasm
+
+Em Arquivos, copie `validate.wasm` para a pasta do Vision Worker em **No Meu
+iPhone**. O próximo job lê a versão local. Também é possível incluir um padrão
+em `ios/VisionWorker/Resources/validate.wasm` ao compilar. Retirar a cópia
+local restaura a regra do bundle ou a validação nativa (`native/fallback`).
+
+Exemplo de regra que aceita imagens quadradas. Salve como `validate.wat` e
+compile com `wat2wasm validate.wat -o validate.wasm` (WABT).
+
+```wat
+(module
+  (func (export "validate") (param i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    i32.eq))
+```
+
+O host passa largura e altura. Retornar 1 aceita a imagem (`WasmKit/validated`);
+outro valor produz 422 com `wasm_rejected`. Falhas no módulo produzem 500.
+Cada job recebe uma instância isolada, sem WASI ou imports, com arquivo limitado
+a 256 KiB, memória linear a 4 MiB e tabela a 1024 elementos. Instale regras
+locais confiáveis: esta versão do interpretador não interrompe loops pelo tempo,
+e uma regra que não termina ocupa a FIFO até reiniciar o app.
 
 Há **1 job em execução + até 2 aguardando**, em FIFO. Temperatura `serious` ou
 `critical` (ou desconhecida), ou menos de 512 MiB disponíveis, ativam `conserving`;
