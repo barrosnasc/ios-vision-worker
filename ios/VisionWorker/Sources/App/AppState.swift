@@ -12,6 +12,11 @@ final class AppState: ObservableObject {
     private let worker = WorkerService()
     private var monitorTask: Task<Void, Never>?
     private var foreground = false
+
+    func cancelRunningJob() {
+        guard let id = snapshot?.jobs.first(where: { $0.state == .running || $0.state == .cancelling })?.jobID else { return }
+        Task { _ = await worker.cancel(id: id) }
+    }
     private var originalBrightness: CGFloat?
     private lazy var server = LocalHTTPServer(worker: worker) { [weak self] status in
         Task { @MainActor [weak self] in await self?.handle(status) }

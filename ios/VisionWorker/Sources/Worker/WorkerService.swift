@@ -12,11 +12,13 @@ struct WorkerSnapshot: Codable, Sendable {
     let estimatedMS: Double?
 
     let confidence: String?
+    let jobs: [JobObservation]
 
     // O contrato HTTP exige active_model e estimated_ms mesmo quando nulos.
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(confidence, forKey: .confidence)
+        try container.encode(jobs, forKey: .jobs)
         try container.encode(status, forKey: .status)
         try container.encode(state, forKey: .state)
         try container.encode(thermalState, forKey: .thermalState)
@@ -64,6 +66,13 @@ struct JobStatus: Encodable, Sendable {
     let state: JobState
 }
 
+struct JobObservation: Codable, Sendable {
+    let jobID: UUID
+    let state: JobState
+    let queueWaitMS: Double
+    let queueOrder: Int
+}
+
 enum JobControlError: Error {
     case duplicateID
     case cancelled(UUID)
@@ -86,7 +95,7 @@ actor WorkerService {
     private let maximumWaitingJobs: Int
     private var machine = WorkerStateMachine()
     private var waiting: [Job] = []
-    private var running: (id: UUID, task: Task<PipelineOutput, Error>)?
+    private var running: (id: UUID, submittedAt: UInt64, task: Task<PipelineOutput, Error>)?
     private var recent: [JobStatus] = []
     private let maximumRecentJobs = 64
     private var draining = false
@@ -128,17 +137,32 @@ actor WorkerService {
         // Não fazer await entre a amostragem e a leitura dos campos mutáveis.
         let model = await cache.activeModel
         let sample = refreshState()
+        let jobs = activeJobs()
         return WorkerSnapshot(
             status: accepting ? "ok" : "unavailable", state: machine.state,
             thermalState: sample.thermal, availableMemoryMB: sample.availableMemoryMB,
             queueDepth: waiting.count, activeModel: model,
             completedJobs: completedJobs, failedJobs: failedJobs, estimatedMS: lastEstimate?.estimatedMS,
-            confidence: lastEstimate?.confidence
+            confidence: lastEstimate?.confidence, jobs: jobs
         )
     }
 
     func estimate(inputBytes: Int) -> DurationEstimate {
         estimator.estimate(EstimateKey(inputBytes: inputBytes))
+    }
+
+    func activeJobs() -> [JobObservation] {
+        let now = DispatchTime.now().uptimeNanoseconds
+        var jobs: [JobObservation] = []
+        if let running {
+            jobs.append(JobObservation(jobID: running.id, state: running.task.isCancelled ? .cancelling : .running,
+                                       queueWaitMS: Self.milliseconds(now - running.submittedAt), queueOrder: 0))
+        }
+        jobs += waiting.enumerated().map { index, job in
+            JobObservation(jobID: job.id, state: .queued,
+                           queueWaitMS: Self.milliseconds(now - job.submittedAt), queueOrder: index + 1)
+        }
+        return jobs
     }
 
     func status(id: UUID) -> JobStatus? {
@@ -220,7 +244,7 @@ actor WorkerService {
                 try Task.checkCancellation()
                 return try await pipeline.execute(imageData: data, waitMS: waitMS)
             }
-            running = (job.id, task)
+            running = (job.id, job.submittedAt, task)
             let result = await task.result
             running = nil
             if task.isCancelled {

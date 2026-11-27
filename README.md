@@ -112,7 +112,7 @@ semana**. Este projeto usa um bundle ID e nenhuma extensão. Renove antes dos
 ## Usar e testar na LAN
 
 Deixe o app aberto em primeiro plano, na mesma LAN do computador. A tela mostra
-IPv4 local, porta, estado, temperatura, memória disponível e contadores. O app
+IPv4 local, porta, estado, temperatura, memória disponível, contadores e o UUID curto do job ativo. O botão discreto “Cancelar job” sinaliza o cancelamento cooperativo. O app
 reduz o brilho a no máximo 12%, desativa o bloqueio automático enquanto o HTTP
 estiver pronto e desloca o conteúdo suavemente a cada 30 segundos. Ao ir ao
 background, encerra o listener e restaura o brilho/bloqueio automático. O iOS
@@ -131,7 +131,7 @@ curl --fail-with-body --max-time 60 \
 ```
 
 `GET /health` retorna `status`, `state`, `thermal_state`, `available_memory_mb`,
-`queue_depth`, `active_model`, `completed_jobs`, `failed_jobs`, `estimated_ms` e `confidence`.
+`queue_depth`, `active_model`, `completed_jobs`, `failed_jobs`, `estimated_ms`, `confidence` e `jobs`. O array `jobs` contém somente o job ativo e os aguardando, com `job_id`, `state`, `queue_wait_ms` e `queue_order` (`0` é o ativo).
 `active_model` é sempre `null` nesta fase; a estimativa começa em `null` e usa EMA
 (alpha 0,2) do perfil do último job concluído nesta sessão. A memória é reportada em MiB, apesar do nome
 do campo exigido `available_memory_mb`; não representa RAM física total.
@@ -201,7 +201,7 @@ e uma regra que não termina ocupa a FIFO até reiniciar o app.
 ou cancelar enquanto o POST estiver aberto, gere um UUID e envie-o em
 `X-Job-ID`. O servidor rejeita com 409 um ID já em uso ou presente no histórico.
 
-`GET /pipelines/jobs/{id}` retorna `job_id` e `state` com HTTP 200 (202 durante
+`GET /pipelines/jobs` lista no máximo três jobs ativos/enfileirados com `job_id`, `state`, `queue_wait_ms` e `queue_order`. `GET /pipelines/jobs/{id}` retorna `job_id` e `state` com HTTP 200 (202 durante
 `cancelling`). Os estados são `queued`, `running`, `cancelling`, `cancelled`,
 `completed` e `failed`. O worker guarda em memória o estado dos últimos 64
 jobs finalizados. IDs desconhecidos ou expirados retornam 404.

@@ -22,6 +22,13 @@ struct OLEDStatusView: View {
                 line("Memória livre", String(format: "%.0f MiB", appState.snapshot?.availableMemoryMB ?? 0))
                 line("Térmico", appState.snapshot?.thermalState.rawValue ?? "—")
                 line("Fila", String(appState.snapshot?.queueDepth ?? 0))
+                if let job = appState.snapshot?.jobs.first(where: { $0.state == .running || $0.state == .cancelling }) {
+                    line("Job", "\(job.state.rawValue) · \(job.jobID.uuidString.prefix(8))")
+                    Button("Cancelar job") { appState.cancelRunningJob() }
+                        .font(.caption2)
+                        .foregroundStyle(Color(white: 0.45))
+                        .buttonStyle(.plain)
+                }
                 line("Jobs concluídos", String(appState.snapshot?.completedJobs ?? 0))
                 line("Jobs com falha", String(appState.snapshot?.failedJobs ?? 0))
                 if let estimate = appState.snapshot?.estimatedMS {

@@ -23,7 +23,7 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   explicitamente com HTTP **429 ou 503**, JSON e `Retry-After`. O worker usa
   503 para conservação e fila cheia. A conservação prevalece sobre `busy`.
   `X-Job-ID` permite informar um UUID no POST. `GET /pipelines/jobs/{id}`
-  consulta estado e `DELETE /pipelines/jobs/{id}` remove pendentes ou sinaliza
+  consulta estado. `GET /pipelines/jobs` lista no máximo três jobs ativos/enfileirados. A OLED mostra o UUID curto do ativo e oferece cancelamento discreto. `DELETE /pipelines/jobs/{id}` remove pendentes ou sinaliza
   cancelamento cooperativo de um job em execução. Liberar o slot só após a
   etapa terminar e guardar apenas os últimos 64 estados terminais em memória.
 - `HTTP/`: `NWListener`, HTTP/1.1 mínimo, limites de conexões/corpo/cabeçalhos,

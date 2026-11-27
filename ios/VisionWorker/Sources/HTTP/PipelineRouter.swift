@@ -5,6 +5,8 @@ enum PipelineRouter {
         switch (request.method, request.path) {
         case ("GET", "/health"):
             return .json(await worker.snapshot())
+        case ("GET", "/pipelines/jobs"):
+            return .json(await worker.activeJobs())
         case ("POST", "/pipelines/estimate"):
             struct Input: Decodable { let input_bytes: Int }
             guard let input = try? JSONDecoder().decode(Input.self, from: request.body),
@@ -60,9 +62,9 @@ enum PipelineRouter {
             } catch {
                 return .failure(500, code: "pipeline_failed", message: "Falha ao executar o pipeline.")
             }
-        case (_, "/health"), (_, "/pipelines/run"), (_, "/pipelines/estimate"):
+        case (_, "/health"), (_, "/pipelines/jobs"), (_, "/pipelines/run"), (_, "/pipelines/estimate"):
             var response = HTTPResponse.failure(405, code: "method_not_allowed", message: "Método não permitido.")
-            response.headers["Allow"] = request.path == "/health" ? "GET" : "POST"
+            response.headers["Allow"] = request.path == "/health" || request.path == "/pipelines/jobs" ? "GET" : "POST"
             return response
         default:
             let segments = request.path.split(separator: "/")
