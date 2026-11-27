@@ -3,6 +3,10 @@ packages:
   WasmKit:
     url: https://github.com/swiftwasm/WasmKit.git
     exactVersion: 0.2.2
+  SwiftSystem:
+    url: https://github.com/apple/swift-system
+    # WasmKit 0.2.2's SystemExtras conflicts with Stat in swift-system 1.7 (WasmKit #349).
+    exactVersion: 1.6.4
 options:
   minimumXcodeGenVersion: 2.42.0
   xcodeVersion: "16.0"
@@ -23,6 +27,8 @@ targets:
     type: application
     dependencies:
       - package: WasmKit
+      - package: SwiftSystem
+        product: SystemPackage
     platform: iOS
     sources:
       - path: Sources
