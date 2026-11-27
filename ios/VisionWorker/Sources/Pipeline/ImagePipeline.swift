@@ -15,7 +15,13 @@ struct PipelineOutput: Sendable {
 }
 
 protocol ImagePipeline: Sendable {
-    func execute(imageData: Data) async throws -> PipelineOutput
+    func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput
+}
+
+extension ImagePipeline {
+    func execute(imageData: Data) async throws -> PipelineOutput {
+        try await execute(imageData: imageData, waitMS: nil)
+    }
 }
 
 enum PipelineError: Error {
@@ -28,7 +34,8 @@ struct ImageIOPipeline: ImagePipeline {
 
     init(wasm: any WasmRuntime = MetadataWasmRuntime()) { self.wasm = wasm }
 
-    func execute(imageData: Data) async throws -> PipelineOutput {
+    func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput {
+        try Task.checkCancellation()
         let (metadata, milliseconds): (ImageMetadata, Double) = try await withCheckedThrowingContinuation {
             continuation in
             queue.async {
@@ -59,9 +66,10 @@ struct ImageIOPipeline: ImagePipeline {
                 continuation.resume(with: result)
             }
         }
+        try Task.checkCancellation()
         return PipelineOutput(
             image: metadata, metadataMS: milliseconds,
-            wasm: try await wasm.processMetadata(metadata)
+            wasm: try await wasm.processMetadata(metadata, waitMS: waitMS)
         )
     }
 }

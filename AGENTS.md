@@ -22,6 +22,10 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   Amostrar `thermalState` e `os_proc_available_memory()`; recusar carga
   explicitamente com HTTP **429 ou 503**, JSON e `Retry-After`. O worker usa
   503 para conservação e fila cheia. A conservação prevalece sobre `busy`.
+  `X-Job-ID` permite informar um UUID no POST. `GET /pipelines/jobs/{id}`
+  consulta estado e `DELETE /pipelines/jobs/{id}` remove pendentes ou sinaliza
+  cancelamento cooperativo de um job em execução. Liberar o slot só após a
+  etapa terminar e guardar apenas os últimos 64 estados terminais em memória.
 - `HTTP/`: `NWListener`, HTTP/1.1 mínimo, limites de conexões/corpo/cabeçalhos,
   timeouts e roteamento, sem trabalho pesado na fila de rede.
 - `Pipeline/`: execução fora da main thread. ImageIO lê metadados sem
@@ -33,6 +37,9 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   `estimated_ms` e `confidence` e revalida `X-Max-Budget-MS` antes de executar.
 - `Runtime/` interpreta validate.wasm via WasmKit, sem imports do host. Usar
   Documents antes do bundle e fallback nativo apenas para ausência de módulo.
+  `X-Wasm-Wait-MS` ativa a etapa de teste `wait.wasm`, que importa
+  `env.wait_ms` com espera limitada e checagens de cancelamento. Jobs cancelados
+  e de teste de espera ficam fora da EMA. O README contém os comandos curl.
 - `Models/`: contrato de cache com **1 slot ativo**; liberar explicitamente o
   modelo anterior antes de carregar outro. Teto de planejamento de **~4,5 GB
   de RAM para o processo inteiro**, sujeito ao limite real imposto pelo iOS.

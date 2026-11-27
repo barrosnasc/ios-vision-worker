@@ -7,11 +7,17 @@ struct WasmStepResult: Codable, Sendable {
 }
 
 protocol WasmRuntime: Sendable {
-    func processMetadata(_ metadata: ImageMetadata) async throws -> WasmStepResult
+    func processMetadata(_ metadata: ImageMetadata, waitMS: UInt32?) async throws -> WasmStepResult
+}
+
+extension WasmRuntime {
+    func processMetadata(_ metadata: ImageMetadata) async throws -> WasmStepResult {
+        try await processMetadata(metadata, waitMS: nil)
+    }
 }
 
 enum WasmStepError: Error {
-    case invalidModule, rejected
+    case invalidModule, rejected, waitLimitExceeded
 }
 
 private struct MetadataLimits: ResourceLimiter {
@@ -22,23 +28,31 @@ private struct MetadataLimits: ResourceLimiter {
 struct MetadataWasmRuntime: WasmRuntime {
     let localModule: URL
     let bundledModule: URL?
+    let localWaitModule: URL
+    let bundledWaitModule: URL?
+    static let maximumWaitMS: UInt32 = 10_000
 
     init(localModule: URL = URL.documentsDirectory.appending(path: "validate.wasm"),
-         bundledModule: URL? = Bundle.main.url(forResource: "validate", withExtension: "wasm")) {
+         bundledModule: URL? = Bundle.main.url(forResource: "validate", withExtension: "wasm"),
+         localWaitModule: URL = URL.documentsDirectory.appending(path: "wait.wasm"),
+         bundledWaitModule: URL? = Bundle.main.url(forResource: "wait", withExtension: "wasm")) {
         self.localModule = localModule
         self.bundledModule = bundledModule
+        self.localWaitModule = localWaitModule
+        self.bundledWaitModule = bundledWaitModule
     }
 
-    func processMetadata(_ metadata: ImageMetadata) async throws -> WasmStepResult {
-        let url = FileManager.default.fileExists(atPath: localModule.path) ? localModule : bundledModule
-        guard let url else { return WasmStepResult(engine: "native", status: "fallback") }
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        let limit = 256 * 1024
-        guard let bytes = try file.read(upToCount: limit + 1), bytes.count <= limit else {
-            throw WasmStepError.invalidModule
+    func processMetadata(_ metadata: ImageMetadata, waitMS: UInt32?) async throws -> WasmStepResult {
+        try Task.checkCancellation()
+        if let waitMS { try executeWait(testDurationMS: waitMS) }
+        try Task.checkCancellation()
+
+        guard let url = moduleURL(local: localModule, bundled: bundledModule) else {
+            return waitMS == nil
+                ? WasmStepResult(engine: "native", status: "fallback")
+                : WasmStepResult(engine: "WasmKit", status: "waited")
         }
-        let module = try parseWasm(bytes: Array(bytes))
+        let module = try readModule(url)
         let store = Store(engine: Engine())
         store.resourceLimiter = MetadataLimits()
         let instance = try module.instantiate(store: store)
@@ -48,5 +62,51 @@ struct MetadataWasmRuntime: WasmRuntime {
         else { throw WasmStepError.invalidModule }
         guard try validate([.i32(width), .i32(height)]) == [.i32(1)] else { throw WasmStepError.rejected }
         return WasmStepResult(engine: "WasmKit", status: "validated")
+    }
+
+    private func executeWait(testDurationMS: UInt32) throws {
+        guard (1...Self.maximumWaitMS).contains(testDurationMS),
+              let url = moduleURL(local: localWaitModule, bundled: bundledWaitModule)
+        else { throw WasmStepError.invalidModule }
+
+        let module = try readModule(url)
+        let store = Store(engine: Engine())
+        store.resourceLimiter = MetadataLimits()
+        var remainingMS = testDurationMS
+        var imports = Imports()
+        imports.define(module: "env", name: "wait_ms", Function(
+            store: store, parameters: [.i32], results: [.i32]
+        ) { _, args in
+            guard case .i32(let ms) = args[0], ms <= remainingMS else {
+                throw WasmStepError.waitLimitExceeded
+            }
+            remainingMS -= ms
+            let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(ms) * 1_000_000
+            while true {
+                try Task.checkCancellation()
+                let now = DispatchTime.now().uptimeNanoseconds
+                if now >= deadline { return [.i32(0)] }
+                Thread.sleep(forTimeInterval: Double(min(deadline - now, 10_000_000)) / 1_000_000_000)
+            }
+        })
+        let instance = try module.instantiate(store: store, imports: imports)
+        guard let wait = instance.exports[function: "wait"],
+              wait.type.parameters == [.i32], wait.type.results.isEmpty
+        else { throw WasmStepError.invalidModule }
+        _ = try wait([.i32(testDurationMS)])
+    }
+
+    private func moduleURL(local: URL, bundled: URL?) -> URL? {
+        FileManager.default.fileExists(atPath: local.path) ? local : bundled
+    }
+
+    private func readModule(_ url: URL) throws -> Module {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let limit = 256 * 1024
+        guard let bytes = try file.read(upToCount: limit + 1), bytes.count <= limit else {
+            throw WasmStepError.invalidModule
+        }
+        return try parseWasm(bytes: Array(bytes))
     }
 }

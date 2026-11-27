@@ -55,9 +55,24 @@ struct WorkerRejection: Error, Sendable {
     let retryAfter: Int
 }
 
+enum JobState: String, Codable, Sendable {
+    case queued, running, cancelling, cancelled, completed, failed
+}
+
+struct JobStatus: Encodable, Sendable {
+    let jobID: UUID
+    let state: JobState
+}
+
+enum JobControlError: Error {
+    case duplicateID
+    case cancelled(UUID)
+}
+
 actor WorkerService {
     private struct Job {
-        let id: String
+        let id: UUID
+        let waitMS: UInt32?
         let key: EstimateKey
         let budget: Double?
         let data: Data
@@ -71,6 +86,9 @@ actor WorkerService {
     private let maximumWaitingJobs: Int
     private var machine = WorkerStateMachine()
     private var waiting: [Job] = []
+    private var running: (id: UUID, task: Task<PipelineOutput, Error>)?
+    private var recent: [JobStatus] = []
+    private let maximumRecentJobs = 64
     private var draining = false
     private var accepting = false
     private var completedJobs = 0
@@ -101,7 +119,7 @@ actor WorkerService {
             let abandoned = waiting
             waiting.removeAll()
             for job in abandoned {
-                job.continuation.resume(throwing: rejection(code: "worker_inactive"))
+                finish(job, state: .failed, result: .failure(rejection(code: "worker_inactive")))
             }
         }
     }
@@ -123,26 +141,55 @@ actor WorkerService {
         estimator.estimate(EstimateKey(inputBytes: inputBytes))
     }
 
-    private func checkBudget(_ budget: Double?, key: EstimateKey) throws {
+    func status(id: UUID) -> JobStatus? {
+        if let running, running.id == id {
+            return JobStatus(jobID: id, state: running.task.isCancelled ? .cancelling : .running)
+        }
+        if waiting.contains(where: { $0.id == id }) {
+            return JobStatus(jobID: id, state: .queued)
+        }
+        return recent.first { $0.jobID == id }
+    }
+
+    func cancel(id: UUID) -> JobStatus? {
+        if let index = waiting.firstIndex(where: { $0.id == id }) {
+            let job = waiting.remove(at: index)
+            finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(id)))
+        } else if let running, running.id == id {
+            running.task.cancel()
+        }
+        return status(id: id)
+    }
+
+    private func finish(_ job: Job, state: JobState, result: Result<JobResponse, Error>) {
+        if recent.count == maximumRecentJobs { recent.removeFirst() }
+        recent.append(JobStatus(jobID: job.id, state: state))
+        job.continuation.resume(with: result)
+    }
+
+    private func checkBudget(_ budget: Double?, key: EstimateKey, waitMS: UInt32?) throws {
         if let limit = [maximumBudgetMS, budget].compactMap({ $0 }).min() {
-            let predicted = estimator.estimate(key).estimatedMS
+            let predicted = estimator.estimate(key).estimatedMS + Double(waitMS ?? 0)
             guard predicted <= limit else {
                 throw WorkerRejection(code: "budget_exceeded", message: "Estimativa de \(predicted) ms excede o orçamento de \(limit) ms.", retryAfter: 1)
             }
         }
     }
 
-    func run(imageData: Data, maxBudgetMS: Double? = nil) async throws -> JobResponse {
+    func run(
+        imageData: Data, maxBudgetMS: Double? = nil, id: UUID = UUID(), waitMS: UInt32? = nil
+    ) async throws -> JobResponse {
+        guard status(id: id) == nil else { throw JobControlError.duplicateID }
         refreshState()
         guard accepting else { throw rejection(code: "worker_inactive") }
         guard machine.state != .conserving else { throw rejection(code: "conserving") }
         guard waiting.count < maximumWaitingJobs else { throw rejection(code: "queue_full") }
 
         let key = EstimateKey(inputBytes: imageData.count)
-        try checkBudget(maxBudgetMS, key: key)
+        try checkBudget(maxBudgetMS, key: key, waitMS: waitMS)
         return try await withCheckedThrowingContinuation { continuation in
             waiting.append(Job(
-                id: UUID().uuidString, key: key, budget: maxBudgetMS, data: imageData,
+                id: id, waitMS: waitMS, key: key, budget: maxBudgetMS, data: imageData,
                 submittedAt: DispatchTime.now().uptimeNanoseconds, continuation: continuation
             ))
             if !draining {
@@ -158,30 +205,42 @@ actor WorkerService {
             refreshState()
             let job = waiting.removeFirst()
             guard accepting, machine.state != .conserving else {
-                job.continuation.resume(throwing: rejection(
-                    code: accepting ? "conserving" : "worker_inactive"
-                ))
+                let error = rejection(code: accepting ? "conserving" : "worker_inactive")
+                finish(job, state: .failed, result: .failure(error))
                 continue
             }
             do {
-                try checkBudget(job.budget, key: job.key)
+                try checkBudget(job.budget, key: job.key, waitMS: job.waitMS)
             } catch {
-                job.continuation.resume(throwing: error)
+                finish(job, state: .failed, result: .failure(error))
                 continue
             }
             let start = DispatchTime.now().uptimeNanoseconds
+            let task = Task { [pipeline, data = job.data, waitMS = job.waitMS] in
+                try Task.checkCancellation()
+                return try await pipeline.execute(imageData: data, waitMS: waitMS)
+            }
+            running = (job.id, task)
+            let result = await task.result
+            running = nil
+            if task.isCancelled {
+                finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)))
+                continue
+            }
             do {
-                let output = try await pipeline.execute(imageData: job.data)
+                let output = try result.get()
                 let end = DispatchTime.now().uptimeNanoseconds
                 let executionMS = Self.milliseconds(end - start)
                 let totalMS = Self.milliseconds(end - job.submittedAt)
                 let times = StageTimes(decodeMS: output.metadataMS, loadMS: 0, inferMS: 0, totalMS: totalMS)
-                estimator.record(times, for: job.key)
+                if job.waitMS == nil {
+                    estimator.record(times, for: job.key)
+                }
                 let estimate = estimator.estimate(job.key)
-                lastEstimate = estimate
+                if job.waitMS == nil { lastEstimate = estimate }
                 completedJobs += 1
-                job.continuation.resume(returning: JobResponse(
-                    jobID: job.id, image: output.image,
+                finish(job, state: .completed, result: .success(JobResponse(
+                    jobID: job.id.uuidString, image: output.image,
                     metrics: JobMetrics(
                         inputBytes: job.data.count,
                         queueWaitMS: Self.milliseconds(start - job.submittedAt),
@@ -189,11 +248,12 @@ actor WorkerService {
                         loadMS: times.loadMS, inferMS: times.inferMS, executionMS: executionMS,
                         totalMS: totalMS
                     ),
-                    estimatedMS: estimate.estimatedMS, confidence: estimate.confidence, wasm: output.wasm
-                ))
+                    estimatedMS: estimate.estimatedMS + Double(job.waitMS ?? 0),
+                    confidence: job.waitMS == nil ? estimate.confidence : "heuristic", wasm: output.wasm
+                )))
             } catch {
                 failedJobs += 1
-                job.continuation.resume(throwing: error)
+                finish(job, state: .failed, result: .failure(error))
             }
         }
         draining = false

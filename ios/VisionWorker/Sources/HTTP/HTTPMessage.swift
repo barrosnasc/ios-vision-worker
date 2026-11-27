@@ -51,10 +51,12 @@ struct HTTPResponse: Sendable {
         let reason: String
         switch status {
         case 200: reason = "OK"
+        case 202: reason = "Accepted"
         case 400: reason = "Bad Request"
         case 404: reason = "Not Found"
         case 405: reason = "Method Not Allowed"
         case 408: reason = "Request Timeout"
+        case 409: reason = "Conflict"
         case 411: reason = "Length Required"
         case 413: reason = "Content Too Large"
         case 415: reason = "Unsupported Media Type"

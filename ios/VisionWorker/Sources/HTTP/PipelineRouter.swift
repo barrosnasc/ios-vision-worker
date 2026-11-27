@@ -27,8 +27,28 @@ enum PipelineRouter {
                 }
                 budget = parsed
             }
+            let id: UUID
+            if let header = request.headers["x-job-id"] {
+                guard let parsed = UUID(uuidString: header) else {
+                    return .failure(400, code: "invalid_job_id", message: "X-Job-ID deve ser um UUID.")
+                }
+                id = parsed
+            } else {
+                id = UUID()
+            }
+            var waitMS: UInt32?
+            if let header = request.headers["x-wasm-wait-ms"] {
+                guard let ms = UInt32(header), (1...MetadataWasmRuntime.maximumWaitMS).contains(ms) else {
+                    return .failure(400, code: "invalid_wait", message: "X-Wasm-Wait-MS deve estar entre 1 e 10000.")
+                }
+                waitMS = ms
+            }
             do {
-                return .json(try await worker.run(imageData: request.body, maxBudgetMS: budget))
+                return .json(try await worker.run(imageData: request.body, maxBudgetMS: budget, id: id, waitMS: waitMS))
+            } catch JobControlError.duplicateID {
+                return .failure(409, code: "duplicate_job_id", message: "Já existe um job com esse ID.")
+            } catch JobControlError.cancelled(let id) {
+                return .json(JobStatus(jobID: id, state: .cancelled), status: 409)
             } catch let rejection as WorkerRejection {
                 return .failure(
                     503, code: rejection.code, message: rejection.message, retryAfter: rejection.retryAfter
@@ -45,6 +65,23 @@ enum PipelineRouter {
             response.headers["Allow"] = request.path == "/health" ? "GET" : "POST"
             return response
         default:
+            let segments = request.path.split(separator: "/")
+            if segments.count == 3, segments[0] == "pipelines", segments[1] == "jobs",
+               let id = UUID(uuidString: String(segments[2])) {
+                let status: JobStatus?
+                switch request.method {
+                case "GET": status = await worker.status(id: id)
+                case "DELETE": status = await worker.cancel(id: id)
+                default:
+                    var response = HTTPResponse.failure(405, code: "method_not_allowed", message: "Método não permitido.")
+                    response.headers["Allow"] = "GET, DELETE"
+                    return response
+                }
+                guard let status else {
+                    return .failure(404, code: "job_not_found", message: "Job não encontrado.")
+                }
+                return .json(status, status: status.state == .cancelling ? 202 : 200)
+            }
             return .failure(404, code: "not_found", message: "Rota inexistente.")
         }
     }

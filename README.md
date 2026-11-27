@@ -195,6 +195,67 @@ a 256 KiB, memória linear a 4 MiB e tabela a 1024 elementos. Instale regras
 locais confiáveis: esta versão do interpretador não interrompe loops pelo tempo,
 e uma regra que não termina ocupa a FIFO até reiniciar o app.
 
+### Consultar e cancelar jobs
+
+`POST /pipelines/run` retorna o UUID do job em `job_id`. Para poder consultar
+ou cancelar enquanto o POST estiver aberto, gere um UUID e envie-o em
+`X-Job-ID`. O servidor rejeita com 409 um ID já em uso ou presente no histórico.
+
+`GET /pipelines/jobs/{id}` retorna `job_id` e `state` com HTTP 200 (202 durante
+`cancelling`). Os estados são `queued`, `running`, `cancelling`, `cancelled`,
+`completed` e `failed`. O worker guarda em memória o estado dos últimos 64
+jobs finalizados. IDs desconhecidos ou expirados retornam 404.
+
+`DELETE /pipelines/jobs/{id}` remove imediatamente um job pendente e retorna
+200 com `cancelled`. Se estiver executando, retorna 202 com `cancelling` e
+sinaliza cancelamento cooperativo. O próximo job só começa quando o anterior
+sair do pipeline. Repetir o DELETE após a finalização devolve o estado terminal.
+O POST original de um job cancelado termina com 409, `job_id` e
+`state: "cancelled"`. Cancelamentos ficam fora dos contadores de conclusão e
+falha e do histórico da EMA. ImageIO verifica o sinal nas fronteiras da leitura
+de metadados. Um módulo que gira em loop sem chamar o host pode reter o slot.
+
+### Exercitar a fila com espera Wasm
+
+O cabeçalho `X-Wasm-Wait-MS` aceita de 1 a 10000 ms no POST. Ele executa
+`wait.wasm` antes da validação de metadados. O bundle já inclui o módulo abaixo.
+Para usar uma variante, coloque um arquivo chamado `wait.wasm` em **Arquivos →
+No Meu iPhone → Vision Worker**. O runtime procura a versão local primeiro.
+
+```wat
+(module
+  (import "env" "wait_ms" (func $wait_ms (param i32) (result i32)))
+  (func (export "wait") (param i32)
+    local.get 0
+    call $wait_ms
+    drop))
+```
+
+`env.wait_ms(i32) -> i32` retorna 0 ao completar a espera. O host limita
+a soma das esperas ao valor pedido no cabeçalho e verifica o cancelamento em
+intervalos de até 10 ms durante o sono. Ao cancelar, a chamada termina com erro
+e interrompe o módulo. O `validate.wasm` continua usando sua própria ABI, sem
+imports de host. Sem regra de validação, um teste que termina a espera retorna
+`wasm.status: "waited"`. A espera entra no orçamento como tempo adicional e
+os jobs de teste ficam fora da calibração da EMA.
+
+```bash
+base=http://192.168.1.50:8085
+id=$(uuidgen)
+curl -sS -i -H "X-Job-ID: $id" -H 'X-Wasm-Wait-MS: 10000' \
+  -H 'Content-Type: image/png' --data-binary @foto.png "$base/pipelines/run" &
+job_request=$!
+
+# Consulte até ver running ou queued antes de enviar o cancelamento.
+curl -sS -i "$base/pipelines/jobs/$id"
+curl -sS -i -X DELETE "$base/pipelines/jobs/$id"
+wait "$job_request"
+curl -sS -i "$base/pipelines/jobs/$id"
+```
+
+Para testar a FIFO, repita o POST com novos UUIDs enquanto o primeiro está
+em espera e consulte o estado antes de cancelar um job pendente.
+
 Há **1 job em execução + até 2 aguardando**, em FIFO. Temperatura `serious` ou
 `critical` (ou desconhecida), ou menos de 512 MiB disponíveis, ativam `conserving`;
 a recuperação requer ao menos 768 MiB e temperatura `nominal`/`fair`. Os recursos

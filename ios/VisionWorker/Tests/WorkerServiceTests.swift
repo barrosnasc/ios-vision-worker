@@ -6,7 +6,7 @@ private actor GatedPipeline: ImagePipeline {
     private var gate: CheckedContinuation<Void, Never>?
     private(set) var started: [Int] = []
 
-    func execute(imageData: Data) async throws -> PipelineOutput {
+    func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput {
         started.append(Int(imageData.first ?? 0))
         if started.count == 1 {
             await withCheckedContinuation { gate = $0 }
