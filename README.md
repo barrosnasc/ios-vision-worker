@@ -153,7 +153,8 @@ curl --fail-with-body --max-time 60 \
 ```
 
 `GET /health` retorna `status`, `state`, `thermal_state`, `available_memory_mb`,
-`queue_depth`, `active_model`, `completed_jobs`, `failed_jobs`, `estimated_ms`, `confidence` e `jobs`. O array `jobs` contém somente o job ativo e os aguardando, com `job_id`, `state`, `queue_wait_ms` e `queue_order` (`0` é o ativo).
+`queue_depth`, `active_model`, `completed_jobs`, `failed_jobs`, `estimated_ms`,
+`confidence`, `supported_steps`, `thumbnails_generated` e `jobs`. O array `jobs` contém somente o job ativo e os aguardando, com `job_id`, `state`, `queue_wait_ms` e `queue_order` (`0` é o ativo).
 Os contadores incluem apenas jobs admitidos que terminam em `completed` ou
 `failed`. Recusas antes da admissão (por exemplo, fila cheia ou orçamento
 excedido) e jobs `cancelled` não contam como falha/conclusão. Uma falha depois
@@ -163,8 +164,12 @@ falha; somente jobs concluídos sem erro entram na EMA.
 (alpha 0,2) do perfil do último job concluído nesta sessão. A memória é reportada em MiB, apesar do nome
 do campo exigido `available_memory_mb`; não representa RAM física total.
 
-`POST /pipelines/run` recebe **bytes crus de uma imagem**, sem multipart ou JSON,
-com `Content-Type: image/*` ou `application/octet-stream` e `Content-Length`.
+`POST /pipelines/run` aceita **bytes crus de uma imagem** com seleção pela query
+(`Content-Type: image/*` ou `application/octet-stream`), JSON com `image_base64`
+ou multipart/form-data com um campo `image` (alias `file`). Todos usam
+`Content-Length`; o limite de 12 MiB aplica-se ao envelope HTTP inteiro.
+JSON e multipart aceitam `steps`, `models`, `thumb_max_size` e `thumb_quality`.
+Não repita o mesmo parâmetro na query e no envelope.
 Responde HTTP 200 após concluir o job, com `job_id`, `image` (`width`, `height`,
 `format` como UTI, `frame_count`, `orientation`, `input_bytes`, `has_alpha`, `bit_depth`), `request`, `metrics` (`input_bytes`, `queue_wait_ms`,
 `metadata_ms`, `decode_ms`, `load_ms`, `infer_ms`, `execution_ms`, `total_ms`),
@@ -172,6 +177,156 @@ Responde HTTP 200 após concluir o job, com `job_id`, `image` (`width`, `height`
 ImageIO em `metadata_ms`; `decode_ms` inclui metadados e o pré-processamento
 quando há inferência. `load_ms` e `infer_ms` medem trabalho Core ML real; no
 modo de metadados são zero. O tempo total inclui fila e execução.
+
+### Thumbnail JPEG XL stateless
+
+`thumbnail` é um step independente: `steps=thumbnail` ou combinado com
+`dino,thumbnail`, `ccip,thumbnail` ou `tagger,thumbnail`. Não entra em `models`
+nem carrega/libera/expulsa o slot Core ML. Sem seleção, o comportamento continua
+sendo somente metadados/Wasm. Regras de conservação e ciclo de vida continuam
+podendo invalidar o slot independentemente do step.
+
+```bash
+# Imagem crua e query, compatível com o contrato anterior:
+curl --fail-with-body -H 'Content-Type: image/jpeg' --data-binary @foto.jpg \
+  'http://192.168.1.50:8085/pipelines/run?steps=thumbnail&thumb_max_size=512&thumb_quality=0.82'
+
+# Multipart; steps também aceita uma lista JSON, como ["dino","thumbnail"]:
+curl --fail-with-body -F 'image=@foto.jpg;type=image/jpeg' \
+  -F 'steps=dino,thumbnail' -F 'thumb_max_size=512' -F 'thumb_quality=0.82' \
+  http://192.168.1.50:8085/pipelines/run
+
+# Estimativa isolada por steps, parâmetros de thumbnail e faixa de bytes:
+curl --fail-with-body -H 'Content-Type: application/json' \
+  -d '{"input_bytes":100000,"steps":["thumbnail"],"thumb_max_size":512,"thumb_quality":0.82}' \
+  http://192.168.1.50:8085/pipelines/estimate
+```
+
+O payload JSON de execução usa, por exemplo,
+`{"image_base64":"...","steps":["thumbnail"],"thumb_max_size":512,"thumb_quality":0.82}`.
+`thumb_max_size` é inteiro, padrão 512, limitado a 1–4096 pixels para limitar
+alocações; `thumb_quality` é finito entre 0.1 e 1.0, padrão 0.82, passado a
+`kCGImageDestinationLossyCompressionQuality`. O maior lado é limitado ao tamanho
+original: imagens pequenas não sofrem upscale. EXIF é aplicado aos pixels.
+A miniatura é convertida para RGB/sRGB opaco de 8 bits (alpha sobre branco),
+sem metadados pessoais. O pré-processamento dos modelos permanece independente,
+preservando a leitura de amostras e o perfil Python existente.
+
+A resposta acrescenta `thumbnail` com `data_base64`, `format: "jxl"`,
+`mime_type: "image/jxl"`, `width`, `height` e `byte_size` reais. `thumbnail_ms`
+fica em `metrics` e `timings`, separado de `load_ms`/`infer_ms`; inclui decode
+quando necessário, resize, conversão, encoding e base64. A EMA de pedidos com
+thumbnail usa `image-steps-v1`, separada dos perfis Core ML anteriores.
+
+ImageIO gera o thumbnail com `CreateThumbnailFromImageAlways` e transformação
+EXIF quando ainda não há bitmap reutilizável. Pedidos combinados reaproveitam o
+CGImage original de DINO/CCIP (e de outros modelos com o mesmo decode). O tagger
+preserva seu JPEG draft 2/4/8: reutiliza esse bitmap se tiver resolução suficiente;
+caso contrário, um segundo decode limitado ao thumbnail preserva a qualidade e
+a resolução solicitadas. Bitmaps existem somente durante o pedido.
+
+`GET /health` acrescenta `supported_steps` e `thumbnails_generated`. Só anuncia
+`thumbnail` após um teste real de encoding, assinatura e decode de um JXL 8×8
+no próprio dispositivo/runtime. A existência da [UTI public.jpeg-xl](https://developer.apple.com/documentation/uniformtypeidentifiers/uttypejpegxl)
+não garante escrita; [ImageIO informa seus destinos disponíveis](https://developer.apple.com/documentation/imageio/cgimagedestinationcopytypeidentifiers%28%29).
+A implementação usa o encoder nativo; não incorpora um encoder Rust adicional.
+Sem suporte funcional, responde **501 `jxl_encoder_unavailable`** para fail-open
+local. Se a finalização ou assinatura falhar, responde **422
+`jxl_encoding_failed`** e retira a capability nesta sessão. Nunca substitui por
+JPEG/WebP. Imagem inválida retorna **422 `invalid_image`**; parâmetros inválidos
+retornam **400**. Falhas de thumbnail após inferência preservam o modelo ativo e
+os metadados/tempos dos passos já executados no histórico.
+
+HUD Swift e `ui.wasm` exibem contagem JXL no resumo e bytes/tempo no painel
+Dados, preservando badges e eventos do cache. O histórico não guarda base64 nem
+pixels. O contador inclui somente jobs concluídos com thumbnail; cancelados e
+falhas ficam fora dele e da EMA, como os demais steps.
+
+Os XCTest cobrem contrato raw/JSON/multipart, EXIF 1–8, resize, reutilização,
+slot real DINO/CCIP/tagger, telemetria, falha pós-inferência e capability.
+Os testes que exigem **encoding JXL real** usam `XCTSkip` quando o runtime não
+o oferece; os testes de resize/EXIF e erros continuam executáveis. O teste de
+sucesso deve também rodar no iPhone para confirmar o encoder daquele iOS; não
+há garantia de suporte baseada apenas no chip Apple Silicon.
+
+### Checklist macOS/Xcode e iPhone real
+
+Na raiz do repositório, com Xcode completo selecionado em `xcode-select`,
+Homebrew e rustup disponíveis. O preparo gera os módulos do app e os modelos
+minúsculos **somente no bundle XCTest**, como no CI. Não instale esses modelos
+como modelos de produção no telefone.
+
+```bash
+set -euo pipefail
+brew install xcodegen python@3.11 jq
+python3.11 -m venv .venv-coreml
+.venv-coreml/bin/python -m pip install coremltools==8.3.0 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.1.0
+.venv-coreml/bin/python tools/test_coreml_tools.py
+.venv-coreml/bin/python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
+rustup toolchain install 1.96.0 --profile minimal --target wasm32-unknown-unknown
+rustup run 1.96.0 scripts/build-wasm.sh build/wasm
+cp build/wasm/analyze.wasm build/wasm/ui.wasm ios/VisionWorker/Resources/
+xcodegen generate --spec ios/VisionWorker/project.yml
+SIMULATOR_ID=$(xcrun simctl list devices available --json | python3.11 -c 'import json,sys; print(next(d["udid"] for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r and int(r.rsplit(".iOS-", 1)[1].split("-")[0]) >= 18 for d in ds if d.get("isAvailable") and d["name"].startswith("iPhone")))')
+xcodebuild -project ios/VisionWorker/VisionWorker.xcodeproj -scheme VisionWorker \
+  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+  -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES GCC_TREAT_WARNINGS_AS_ERRORS=YES build
+xcodebuild -project ios/VisionWorker/VisionWorker.xcodeproj -scheme VisionWorker \
+  -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -derivedDataPath build/TestDerivedData -clonedSourcePackagesDirPath build/SourcePackages \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES GCC_TREAT_WARNINGS_AS_ERRORS=YES test
+```
+
+O simulador precisa ter um runtime iOS 18 ou posterior instalado. Esses comandos
+tratam warnings como erros. `XCTSkip` nos testes JXL significa falta do encoder
+naquele runtime; não comprova geração JXL no iPhone.
+
+Para o teste real abaixo, deixe o app ativo na LAN, sem outros clientes e sem
+conservação/aviso de memória. Instale antes o **modelo DINO de produção com
+manifest certificado** em `Documents/models/dino`. Ajuste IP e arquivo JPEG.
+O primeiro POST aquece DINO; os dois pedidos seguintes devem manter
+`active_model == "dino"`. As respostas ficam fora do repositório, em `/tmp`.
+
+```bash
+set -euo pipefail
+API='http://192.168.1.50:8085'
+IMAGE='/caminho/para/foto.jpg'
+THUMB_CHECK_DIR=$(mktemp -d /tmp/visionworker-thumbnail.XXXXXX)
+curl --fail-with-body -sS "$API/health" | jq -e '.supported_steps | index("thumbnail") != null'
+curl --fail-with-body -sS --max-time 60 -H 'Content-Type: image/jpeg' \
+  --data-binary "@$IMAGE" "$API/pipelines/run?steps=dino" | jq -e '.executed_models == ["dino"]'
+BEFORE_MODEL=$(curl --fail-with-body -sS "$API/health" | jq -c '.active_model')
+test "$BEFORE_MODEL" = '"dino"'
+for STEPS in thumbnail dino,thumbnail; do
+  curl --fail-with-body -sS --max-time 60 -H 'Content-Type: image/jpeg' \
+    --data-binary "@$IMAGE" "$API/pipelines/run?steps=$STEPS" > "$THUMB_CHECK_DIR/$STEPS.json"
+  jq -e '.thumbnail.format == "jxl" and .thumbnail.mime_type == "image/jxl" and .thumbnail.byte_size > 0 and .timings.thumbnail_ms >= 0' "$THUMB_CHECK_DIR/$STEPS.json"
+  test "$(curl --fail-with-body -sS "$API/health" | jq -c '.active_model')" = "$BEFORE_MODEL"
+done
+jq -e '.executed_models == [] and .metrics.load_ms == 0 and .metrics.infer_ms == 0' "$THUMB_CHECK_DIR/thumbnail.json"
+curl --fail-with-body -sS "$API/health" | jq -e '.active_model == "dino" and .recent_accesses[-1].cache_events == [{"model":"dino","disposition":"reused"}]'
+python3.11 - "$THUMB_CHECK_DIR" <<'PYJXL'
+import base64, json, pathlib, sys
+for path in pathlib.Path(sys.argv[1]).glob('*.json'):
+    response = json.loads(path.read_text())
+    thumb = response['thumbnail']
+    data = base64.b64decode(thumb['data_base64'], validate=True)
+    assert len(data) == thumb['byte_size']
+    assert data.startswith((b'\xff\x0a', b'\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a'))
+    assert max(thumb['width'], thumb['height']) == min(512, max(response['image']['width'], response['image']['height']))
+    path.with_suffix('.jxl').write_bytes(data)
+    print(path.name, thumb['width'], thumb['height'], len(data), 'bytes JXL')
+PYJXL
+```
+
+Se `thumbnail` não estiver em `supported_steps`, interrompa o caminho de sucesso:
+o retorno esperado para uma imagem válida é **501**, não um arquivo alternativo.
+Para inspecioná-lo, use `curl -sS -w '\nHTTP %{http_code}\n'` com o mesmo POST
+isolado, sem `--fail-with-body`. Um POST com `--data-binary 'imagem-invalida'`
+e `Content-Type: image/jpeg` deve responder **422 `invalid_image`**.
 
 ### Estimar e aplicar um orçamento
 
@@ -528,7 +683,8 @@ Conservação/fila cheia retornam **503** com `Retry-After` em segundos, por exe
 
 Outras respostas: `400` requisição vazia/inválida, `411` sem Content-Length,
 `413` corpo acima de 12 MiB, `415` tipo de conteúdo inválido, `422` imagem não
-reconhecida e `431` cabeçalhos acima de 16 KiB. O servidor suporta `100-continue`,
+reconhecida/falha de encoding ou inferência, `431` cabeçalhos acima de 16 KiB
+e `501` encoder JXL indisponível. O servidor suporta `100-continue`,
 fecha a conexão após cada resposta e rejeita chunked/pipelining. Limita conexões
 admitidas a 12, upload a 15 s e espera de resposta a 60 s. Desconexão ou timeout
 cancela o job associado: jobs na fila são removidos, e jobs ativos recebem
@@ -551,8 +707,9 @@ curl --json '{"input_bytes":524288,"steps":["siglip","dino"]}' \
   http://192.168.1.50:8085/pipelines/estimate
 ```
 
-`models` e `steps` são parâmetros de query separados por vírgula, enquanto o corpo
-continua sendo a imagem crua. Aceita aliases `tagger`/`danbooru` (tags + rating)
+No contrato de imagem crua, `models` e `steps` são parâmetros de query separados
+por vírgula. Também podem ser listas no payload JSON ou campos de multipart,
+conforme o contrato de `/pipelines/run` descrito acima. Aceita aliases `tagger`/`danbooru` (tags + rating)
 e `tagging` (tags). `steps` explícitos restringem a execução: `models=tagger&steps=rating`
 executa uma inferência Danbooru e só retorna ratings. Duplicatas são removidas;
 steps desconhecidos, Qwen e Reranker recebem 400. Estes dois últimos permanecem locais.
