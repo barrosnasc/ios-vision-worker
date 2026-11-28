@@ -112,7 +112,7 @@ semana**. Este projeto usa um bundle ID e nenhuma extensão. Renove antes dos
 ## Usar e testar na LAN
 
 Deixe o app aberto em primeiro plano, na mesma LAN do computador. A tela mostra
-IPv4 local, porta, estado, temperatura, memória disponível, contadores e o UUID curto do job ativo. O botão discreto “Cancelar job” sinaliza o cancelamento cooperativo. O app
+versão do app, IPv4 local, porta, estado, temperatura, memória disponível, contadores e o estado do job ativo (ou “nenhum”). O botão discreto “Cancelar job” sinaliza o cancelamento cooperativo. O app
 reduz o brilho a no máximo 12%, desativa o bloqueio automático enquanto o HTTP
 estiver pronto e desloca o conteúdo suavemente a cada 30 segundos. Ao ir ao
 background, encerra o listener e restaura o brilho/bloqueio automático. O iOS

@@ -8,6 +8,7 @@ final class AppState: ObservableObject {
     @Published private(set) var serverMessage = "Iniciando…"
     @Published private(set) var isWorkerActive = false
     let port: UInt16
+    let appVersion: String
 
     private let worker = WorkerService()
     private var monitorTask: Task<Void, Never>?
@@ -25,6 +26,9 @@ final class AppState: ObservableObject {
     init() {
         let configured = (Bundle.main.object(forInfoDictionaryKey: "WorkerPort") as? NSNumber)?.intValue ?? 8085
         port = UInt16(exactly: configured).flatMap { $0 == 0 ? nil : $0 } ?? 8085
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        appVersion = "\(version) (\(build))"
     }
 
     func start() {
