@@ -148,7 +148,7 @@ def convert_one(args, role):
         converted.save(str(package))
     report = {"schema": 1, "role": role, "onnx_sha256": sha256(onnx_path),
               "images": [{"sha256": sha256(p)} for p in args.images], "bridge": bridge_report,
-              "compute_precision": "FLOAT32", "platform": platform.platform(),
+              "compute_precision": "existing_package" if args.verify_only else "FLOAT32", "platform": platform.platform(),
               "onnxruntime_version": ort.__version__, "coremltools_version": ct.__version__,
               "coreml": [], "verified": False}
     (destination / "parity.json").write_text(json.dumps(report, indent=2) + "\n")

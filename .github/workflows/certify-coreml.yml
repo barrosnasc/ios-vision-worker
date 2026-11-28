@@ -11,6 +11,15 @@ on:
         description: SHA-256 of the input manifest
         required: true
         type: string
+      roles:
+        description: JSON array of roles to certify
+        required: true
+        default: '["siglip", "dino", "ccip", "danbooru"]'
+        type: string
+      verify_only:
+        description: Verify prepared packages from packages/{role}/model.mlpackage in the input manifest
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -22,12 +31,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: [siglip, dino, ccip, danbooru]
+        role: ${{ fromJSON(inputs.roles) }}
     env:
       OMP_NUM_THREADS: "2"
       MKL_NUM_THREADS: "2"
       OPENBLAS_NUM_THREADS: "2"
       PYTHONUNBUFFERED: "1"
+      MODEL_ROLE: ${{ matrix.role }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,12 +53,19 @@ jobs:
           INPUT_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
         run: |
           python tools/fetch_coreml_inputs.py --manifest-url "$INPUT_MANIFEST_URL" \
-            --sha256 "$INPUT_MANIFEST_SHA256" --role '${{ matrix.role }}' --output build/inputs
+            --sha256 "$INPUT_MANIFEST_SHA256" --role "$MODEL_ROLE" --output build/inputs
       - name: Convert FP32 and certify against ONNX Runtime
+        env:
+          VERIFY_ONLY: ${{ inputs.verify_only }}
         run: |
+          arguments=()
+          if [[ "$VERIFY_ONLY" == "true" ]]; then
+            cp -R build/inputs/packages build/coreml-models
+            arguments+=(--verify-only)
+          fi
           python tools/convert_models_coreml.py --debug \
-            --models-root build/inputs/models --models '${{ matrix.role }}' \
-            --images build/inputs/images/* --output build/coreml-models
+            --models-root build/inputs/models --models "$MODEL_ROLE" \
+            --images build/inputs/images/* --output build/coreml-models "${arguments[@]}"
       - name: Upload parity evidence
         if: always()
         uses: actions/upload-artifact@v4

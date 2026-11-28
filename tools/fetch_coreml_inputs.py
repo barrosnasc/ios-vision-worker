@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fetch an explicit, SHA-256 pinned input manifest for macOS certification.
 
-Manifest: {"files": [{"path": "models/..." or "images/...", "url": "https://...",
+Manifest: {"files": [{"path": "models/...", "images/..." or "packages/...", "url": "https://...",
 "sha256": "...", "roles": ["siglip", ...]}]}. No credentials are required.
 """
 import argparse
@@ -42,8 +42,8 @@ def main():
         if args.role not in entry["roles"]:
             continue
         path = PurePosixPath(entry["path"])
-        if path.is_absolute() or ".." in path.parts or path.parts[0] not in ("models", "images"):
-            raise ValueError("Input path must stay under models/ or images/")
+        if path.is_absolute() or ".." in path.parts or path.parts[0] not in ("models", "images", "packages"):
+            raise ValueError("Input path must stay under models/, images/ or packages/")
         fetch(entry["url"], args.output / str(path), entry["sha256"])
         print(f"Verified SHA-256: {path}")
 

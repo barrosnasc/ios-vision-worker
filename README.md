@@ -582,6 +582,15 @@ O workflow converte os quatro modelos em jobs independentes e publica
 `coreml-certified-{role}` somente quando a previsão Core ML passa os limites.
 Os artefatos `parity-{role}` também registram falhas. As entradas e os pesos
 ficam fora do Git; nenhuma credencial ou URL pessoal é incorporada ao workflow.
+`roles` permite selecionar um subconjunto. Com `verify_only`, inclua também os
+arquivos de `packages/{role}/model.mlpackage/` no manifest: a conversão pode ser
+preparada em Linux com mais RAM e somente a previsão/certificação roda no macOS.
+
+**SigLIP quantizado permanece pendente.** A conversão já fixa
+`compute_precision=ct.precision.FLOAT32`, inclusive nos intermediários, mas a
+[medição macOS](https://github.com/barrosnasc/ios-vision-worker/actions/runs/46152377489)
+encontrou cosseno 0,997229591, abaixo de 0,999. FP32 não resolveu as diferenças
+da ponte com quantização dinâmica; esse pacote não tem manifest instalável.
 
 Perfis de entrada correspondentes ao Python:
 
