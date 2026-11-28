@@ -33,6 +33,22 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(display.brightnessWrites.isEmpty)
     }
 
+    func testPanelNavigationDoesNotChangeSleepOrBrightness() {
+        let display = Display()
+        let state = display.makeState()
+        state.enterSleepMode()
+        for page in OLEDPage.allCases {
+            state.selectPage(page)
+            XCTAssertEqual(state.uiPage, page)
+            XCTAssertTrue(state.isSleepMode)
+            XCTAssertEqual(display.brightness, 0.12, accuracy: 0.0001)
+        }
+        state.selectAccessPage(99)
+        XCTAssertEqual(state.accessPage, 0, "Sem histórico não há uma segunda página")
+        state.wakeUp()
+        XCTAssertEqual(display.brightness, 0.73, accuracy: 0.0001)
+    }
+
     func testManualSleepAndWakeRestoreBrightnessOnceWithoutChangingIdleTimer() {
         let display = Display()
         let state = display.makeState()

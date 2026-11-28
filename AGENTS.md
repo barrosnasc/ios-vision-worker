@@ -54,7 +54,11 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 - `Runtime/OLEDUIRenderer.swift` carrega opcionalmente `Documents/ui.wasm`.
   Entrada/saída são JSON UTF-8 na memória linear: `alloc(i32)->i32` devolve a
   área de entrada e `render_ui(i32,i32)->i64` devolve `(out_ptr << 32) | out_len`.
-  Limitar a saída a 8 linhas e 4 seções. Ausência, trap, limite ou JSON inválido
+  Limitar cada renderização a 8 linhas e 4 seções. Os painéis Resumo/Fila/Acessos/
+  Rede são selecionados no host por `ui_page`; `access_page` pagina quatro dos
+  oito acessos recentes por vez. Enviar `app_version` e `server_message` para
+  observabilidade; preservar os mesmos dados no fallback nativo e manter os
+  controles Sleep/cancelamento fora da rolagem. Ausência, trap, limite ou JSON inválido
   usa a OLED SwiftUI nativa. `sleep_mode` é um booleano aditivo na entrada;
   preservar compatibilidade com módulos antigos. Sleep/Acordar, brilho,
   idle timer, pixel shift e ação de cancelamento continuam no host.

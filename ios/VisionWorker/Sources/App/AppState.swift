@@ -10,6 +10,8 @@ final class AppState: ObservableObject {
     @Published private(set) var listenerState = "starting"
     @Published private(set) var oledLayout: OLEDLayout?
     @Published private(set) var isSleepMode = false
+    @Published private(set) var uiPage: OLEDPage = .overview
+    @Published private(set) var accessPage = 0
     let port: UInt16
     let appVersion: String
 
@@ -17,6 +19,8 @@ final class AppState: ObservableObject {
     private let uiRenderer = OLEDUIRenderer()
     private var monitorTask: Task<Void, Never>?
     private var displayGuardTask: Task<Void, Never>?
+    private var layoutTask: Task<Void, Never>?
+    private var layoutGeneration: UInt64 = 0
     private var foreground = false
     private var sceneIsActive = false
     private var lifecycleGeneration: UInt64 = 0
@@ -64,20 +68,17 @@ final class AppState: ObservableObject {
         serverMessage = "Iniciando…"
         listenerState = "starting"
         server.start(port: port, generation: generation)
-        monitorTask = Task { [weak self, worker, uiRenderer] in
+        monitorTask = Task { [weak self, worker] in
             while !Task.isCancelled {
                 let snapshot = await worker.snapshot()
                 let ip = await Task.detached(priority: .utility) { NetworkAddress.localIPv4() }.value
                 guard !Task.isCancelled else { return }
                 self?.snapshot = snapshot
                 self?.localIP = ip
-                let port = self?.port ?? 8085
-                let input = OLEDUIInput(snapshot: snapshot, ipv4: ip, port: port,
-                                        listenerState: self?.listenerState ?? "unknown",
-                                        sleepMode: self?.isSleepMode ?? false)
-                let layout = await Task.detached(priority: .utility) { await uiRenderer.render(input) }.value
-                guard !Task.isCancelled else { return }
-                self?.oledLayout = layout
+                if let self {
+                    self.accessPage = min(self.accessPage, self.maximumAccessPage)
+                    self.refreshOLEDLayout()
+                }
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
@@ -93,6 +94,8 @@ final class AppState: ObservableObject {
         let generation = lifecycleGeneration
         monitorTask?.cancel()
         monitorTask = nil
+        layoutTask?.cancel()
+        layoutTask = nil
         if let listenerToStop { server.stop(generation: listenerToStop) }
         isWorkerActive = false
         listenerState = "stopped"
@@ -138,6 +141,7 @@ final class AppState: ObservableObject {
         originalBrightness = readBrightness()
         isSleepMode = true
         limitSleepBrightness()
+        refreshOLEDLayout()
         displayGuardTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -153,6 +157,7 @@ final class AppState: ObservableObject {
         isSleepMode = false
         if let originalBrightness { writeBrightness(originalBrightness) }
         originalBrightness = nil
+        refreshOLEDLayout()
     }
 
     // Synchronous so scene transitions/termination restore the display before any await.
@@ -165,5 +170,42 @@ final class AppState: ObservableObject {
     private func limitSleepBrightness() {
         guard isSleepMode else { return }
         writeBrightness(min(readBrightness(), 0.12))
+    }
+
+    var maximumAccessPage: Int { max(0, (min(snapshot?.recentAccesses.count ?? 0, 8) - 1) / 4) }
+
+    var oledInput: OLEDUIInput? {
+        snapshot.map {
+            OLEDUIInput(snapshot: $0, ipv4: localIP, port: port, listenerState: listenerState,
+                        sleepMode: isSleepMode, appVersion: appVersion, serverMessage: serverMessage,
+                        page: uiPage, accessPage: accessPage)
+        }
+    }
+
+    func selectPage(_ page: OLEDPage) {
+        guard page != uiPage else { return }
+        uiPage = page
+        accessPage = 0
+        refreshOLEDLayout()
+    }
+
+    func selectAccessPage(_ page: Int) {
+        let selected = min(max(0, page), maximumAccessPage)
+        guard selected != accessPage else { return }
+        accessPage = selected
+        refreshOLEDLayout()
+    }
+
+    private func refreshOLEDLayout() {
+        layoutTask?.cancel()
+        layoutGeneration &+= 1
+        guard let input = oledInput else { return }
+        let generation = layoutGeneration
+        layoutTask = Task { [weak self, uiRenderer] in
+            // The renderer actor performs all file I/O, JSON/Wasm work off MainActor.
+            let layout = await uiRenderer.render(input)
+            guard !Task.isCancelled, self?.layoutGeneration == generation else { return }
+            self?.oledLayout = layout
+        }
     }
 }

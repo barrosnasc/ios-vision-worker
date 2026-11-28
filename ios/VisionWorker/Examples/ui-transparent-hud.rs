@@ -284,6 +284,28 @@ fn section(title: &str, rows: &[String]) -> String {
     )
 }
 
+fn layout(title: &str, subtitle: &str, sections: &[String]) -> String {
+    format!(
+        "{{\"title\":{},\"subtitle\":{},\"show_cancel_button\":true,\"sections\":[{}]}}",
+        quote(title),
+        quote(subtitle),
+        sections.join(",")
+    )
+}
+
+fn active_text(json: Json<'_>) -> String {
+    let active = json.field("active_job");
+    if active.0.is_empty() || active.0 == "null" {
+        String::from("none")
+    } else {
+        format!(
+            "{} / {}",
+            active.field("job_id").text(),
+            active.field("state").text()
+        )
+    }
+}
+
 fn render_layout(input: &str) -> String {
     let json = Json(input);
     let state = json.field("state").text();
@@ -292,134 +314,203 @@ fn render_layout(input: &str) -> String {
     } else {
         "accent"
     };
-    let network = section(
-        "LINK / HTTP",
-        &[row(
-            &json.field("listener_state").text(),
-            &json.field("endpoint").text(),
-            tone,
-        )],
-    );
-    let queued: Vec<_> = json
-        .field("jobs")
-        .items()
-        .filter(|job| job.field("state").text() == "queued")
-        .take(2)
-        .map(|job| {
-            job.field("job_id")
-                .text()
-                .chars()
-                .take(8)
-                .collect::<String>()
-        })
-        .collect();
-    let fifo = if queued.is_empty() {
-        json.field("queue_depth").text()
-    } else {
-        format!(
-            "{} | {}",
-            json.field("queue_depth").text(),
-            queued.join(" > ")
-        )
-    };
-    let active = json.field("active_job");
-    let active_text = if active.0.is_empty() || active.0 == "null" {
-        String::from("none")
-    } else {
-        format!(
-            "{} / {}",
-            active.field("job_id").text(),
-            active.field("state").text()
-        )
-    };
-    let worker = section(
-        "WORKER / FIFO",
-        &[
-            row("WAITING", &fifo, tone),
-            row("ACTIVE", &active_text, "normal"),
-        ],
-    );
-    let estimate =
-        if json.field("estimated_ms").0.is_empty() || json.field("estimated_ms").0 == "null" {
-            String::from("-- / no samples")
-        } else {
-            format!(
-                "{} ms / {}",
-                json.field("estimated_ms").number(1),
-                json.field("confidence").text()
+    match json.field("ui_page").text().as_str() {
+        "queue" => {
+            let mut rows: Vec<_> = json
+                .field("jobs")
+                .items()
+                .take(3)
+                .map(|job| {
+                    row(
+                        &format!(
+                            "#{} {}",
+                            job.field("queue_order").text(),
+                            job.field("job_id").text()
+                        ),
+                        &format!(
+                            "{} / {} ms",
+                            job.field("state").text(),
+                            job.field("queue_wait_ms").number(1)
+                        ),
+                        "normal",
+                    )
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push(row("JOBS", "none", "muted"));
+            }
+            layout(
+                "VISION / FIFO",
+                &state,
+                &[
+                    section(
+                        "WORKER",
+                        &[
+                            row("WAITING", &json.field("queue_depth").text(), tone),
+                            row("ACTIVE", &active_text(json), "normal"),
+                        ],
+                    ),
+                    section("ORDER / ID | STATE / WAIT", &rows),
+                ],
             )
-        };
-    let system_title = match json.field("sleep_mode").0 {
-        "true" => "SYSTEM / SLEEP",
-        "false" => "SYSTEM / AWAKE",
-        _ => "SYSTEM / LIVE", // Older hosts did not publish sleep_mode.
-    };
-    let system = section(
-        system_title,
-        &[
-            row(
-                "MEM / THERM",
-                &format!(
-                    "{} MiB / {}",
-                    json.field("available_memory_mb").number(0),
-                    json.field("thermal_state").text()
+        }
+        "network" => layout(
+            "VISION / NETWORK",
+            &state,
+            &[
+                section(
+                    "LINK / HTTP",
+                    &[
+                        row("ENDPOINT", &json.field("endpoint").text(), tone),
+                        row("IPv4", &json.field("ipv4").text(), "normal"),
+                        row("PORT", &json.field("port").text(), "normal"),
+                        row("LISTENER", &json.field("listener_state").text(), tone),
+                        row("SERVER", &json.field("server_message").text(), "normal"),
+                    ],
                 ),
-                "normal",
-            ),
-            row(
-                "OK / FAIL",
+                section(
+                    "CONFIGURATION",
+                    &[
+                        row("INTERFACE", &json.field("interface").text(), "muted"),
+                        row("IP SOURCE", &json.field("ip_configuration").text(), "muted"),
+                        row(
+                            "PORT SOURCE",
+                            &json.field("port_configuration").text(),
+                            "muted",
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        "accesses" => {
+            // Host sends the last eight accesses, oldest first. Four entries per page,
+            // two rows per entry: every access field fits within 8 rows / 4 sections.
+            let accesses: Vec<_> = json.field("recent_accesses").items().take(8).collect();
+            let page = json
+                .field("access_page")
+                .0
+                .parse::<usize>()
+                .unwrap_or(0)
+                .min(accesses.len().saturating_sub(1) / 4);
+            let mut sections = Vec::new();
+            for access in accesses.iter().rev().skip(page * 4).take(4) {
+                let modules: Vec<_> = access
+                    .field("wasm_modules")
+                    .items()
+                    .map(Json::text)
+                    .collect();
+                let modules = if modules.is_empty() {
+                    String::from("none")
+                } else {
+                    modules.join("+")
+                };
+                let failed = access.field("state").text() == "failed";
+                let tone = if failed { "warning" } else { "normal" };
+                sections.push(section(
+                    &access.field("job_id").text(),
+                    &[
+                        row(
+                            &format!(
+                                "{} B {}x{}",
+                                access.field("input_bytes").text(),
+                                access.field("width").text(),
+                                access.field("height").text()
+                            ),
+                            &format!(
+                                "{} / {} ms",
+                                access.field("state").text(),
+                                access.field("duration_ms").number(1)
+                            ),
+                            tone,
+                        ),
+                        row(
+                            &access.field("result").text(),
+                            &format!("{} / {}", modules, access.field("wasm_status").text()),
+                            tone,
+                        ),
+                    ],
+                ));
+            }
+            if sections.is_empty() {
+                sections.push(section(
+                    "ACCESS",
+                    &[row("HISTORY", "no requests yet", "muted")],
+                ));
+            }
+            layout(
+                "VISION / ACCESSES",
                 &format!(
                     "{} / {}",
-                    json.field("completed_jobs").text(),
-                    json.field("failed_jobs").text()
+                    page + 1,
+                    (accesses.len().saturating_sub(1) / 4) + 1
                 ),
-                "muted",
-            ),
-            row("EMA", &estimate, "normal"),
-        ],
-    );
-    // Host supplies up to eight accesses, oldest first; show the two newest, newest first.
-    let accesses: Vec<_> = json.field("recent_accesses").items().take(8).collect();
-    let mut audit_rows = Vec::new();
-    for access in accesses.iter().rev().take(2) {
-        let modules: Vec<_> = access
-            .field("wasm_modules")
-            .items()
-            .map(Json::text)
-            .collect();
-        let modules = if modules.is_empty() {
-            String::from("none")
-        } else {
-            modules.join("+")
-        };
-        let dimensions = match (access.field("width").text(), access.field("height").text()) {
-            (w, h) if w != "--" && h != "--" => format!("{w}x{h}"),
-            _ => String::from("--x--"),
-        };
-        let result = access.field("result").text();
-        let failed = access.field("state").text() == "failed";
-        let label: String = access.field("job_id").text().chars().take(8).collect();
-        audit_rows.push(row(
-            &label,
-            &format!(
-                "{} B {dimensions} / {result} / {modules}",
-                access.field("input_bytes").text()
-            ),
-            if failed { "warning" } else { "muted" },
-        ));
+                &sections,
+            )
+        }
+        _ => {
+            let system_title = match json.field("sleep_mode").0 {
+                "true" => "SYSTEM / SLEEP",
+                "false" => "SYSTEM / AWAKE",
+                _ => "SYSTEM / LIVE",
+            };
+            let estimate = if json.field("estimated_ms").0.is_empty()
+                || json.field("estimated_ms").0 == "null"
+            {
+                String::from("-- / no samples")
+            } else {
+                format!(
+                    "{} ms / {}",
+                    json.field("estimated_ms").number(1),
+                    json.field("confidence").text()
+                )
+            };
+            layout(
+                "VISION / WASM HUD",
+                &state,
+                &[
+                    section(
+                        "APP / LINK",
+                        &[
+                            row("VERSION", &json.field("app_version").text(), "normal"),
+                            row("ENDPOINT", &json.field("endpoint").text(), tone),
+                        ],
+                    ),
+                    section(
+                        "WORKER / FIFO",
+                        &[
+                            row("HTTP", &json.field("listener_state").text(), tone),
+                            row("WAITING", &json.field("queue_depth").text(), tone),
+                            row("ACTIVE", &active_text(json), "normal"),
+                        ],
+                    ),
+                    section(
+                        system_title,
+                        &[
+                            row(
+                                "MEM / THERM",
+                                &format!(
+                                    "{} MiB / {}",
+                                    json.field("available_memory_mb").number(0),
+                                    json.field("thermal_state").text()
+                                ),
+                                "normal",
+                            ),
+                            row(
+                                "OK / FAIL",
+                                &format!(
+                                    "{} / {}",
+                                    json.field("completed_jobs").text(),
+                                    json.field("failed_jobs").text()
+                                ),
+                                "muted",
+                            ),
+                            row("EMA", &estimate, "normal"),
+                        ],
+                    ),
+                ],
+            )
+        }
     }
-    if audit_rows.is_empty() {
-        audit_rows.push(row("ACCESS", "no requests yet", "muted"));
-    }
-    let audit = section(
-        &format!(
-            "ACCESS / LAST {} OF {}",
-            accesses.len().min(2),
-            accesses.len()
-        ),
-        &audit_rows,
-    );
-    format!("{{\"title\":\"VISION / WASM HUD\",\"subtitle\":{},\"show_cancel_button\":true,\"sections\":[{network},{worker},{system},{audit}]}}", quote(&state))
 }
 
 #[cfg(test)]
@@ -435,7 +526,7 @@ mod tests {
         ] {
             let output = render_layout(input);
             assert!(output.contains(title));
-            assert_eq!(output.matches("\"label\"").count(), 7);
+            assert_eq!(output.matches("\"label\"").count(), 8);
         }
     }
 
@@ -455,34 +546,68 @@ mod tests {
         let output = render_layout("{}");
         assert!(output.contains("no samples"));
         assert!(output.contains("-- MiB / --"));
-        assert!(output.contains("no requests yet"));
+        assert!(render_layout(r#"{"ui_page":"accesses"}"#).contains("no requests yet"));
         assert_eq!(quote("a\"b\\c\nd"), "\"a\\\"b\\\\c d\"");
-        assert_eq!(quote(&"á".repeat(81)).chars().count(), 82); // quotes + 80 chars
+        assert_eq!(quote(&"á".repeat(81)).chars().count(), 82);
         assert!(quote(&"á".repeat(81)).ends_with("…\""));
     }
 
     #[test]
-    fn live_worker_and_recent_audit_are_rendered_in_host_order() {
+    fn queue_contains_order_state_and_wait_for_every_active_or_pending_job() {
         let output = render_layout(
-            r#"{
-          "state":"busy","endpoint":"192.0.2.10:8085","listener_state":"ready",
-          "available_memory_mb":3365.34,"thermal_state":"nominal","queue_depth":2,
-          "active_job":{"job_id":"ABCDEF12","state":"running"},
-          "jobs":[{"job_id":"ABCDEF12","state":"running"},{"job_id":"12345678","state":"queued"},{"job_id":"87654321","state":"queued"}],
-          "completed_jobs":4,"failed_jobs":1,"estimated_ms":0.8565,"confidence":"heuristic",
-          "recent_accesses":[{"job_id":"old","input_bytes":23,"state":"failed","result":"failed","wasm_modules":[]},
-            {"job_id":"middle","input_bytes":69,"width":1,"height":1,"state":"completed","result":"fallback","wasm_modules":["fallback"]},
-            {"job_id":"newest","input_bytes":69,"width":1,"height":1,"state":"completed","result":"waited","wasm_modules":["wait.wasm"]}]
-        }"#,
+            r#"{"ui_page":"queue","state":"busy","queue_depth":2,
+            "active_job":{"job_id":"ABCDEF12","state":"running"},"jobs":[
+            {"job_id":"ABCDEF12","state":"running","queue_order":0,"queue_wait_ms":1.5},
+            {"job_id":"12345678","state":"queued","queue_order":1,"queue_wait_ms":23.4},
+            {"job_id":"87654321","state":"queued","queue_order":2,"queue_wait_ms":10}] }"#,
         );
-        assert!(output.contains("ABCDEF12 / running"));
-        assert!(output.contains("2 | 12345678 > 87654321"));
-        assert!(output.contains("3365 MiB / nominal"));
-        assert!(output.contains("0.9 ms / heuristic"));
-        assert!(output.contains("69 B 1x1 / waited / wait.wasm"));
-        assert!(output.find("newest").unwrap() < output.find("middle").unwrap());
-        assert!(!output.contains("23 B"));
+        assert!(output.contains("#0 ABCDEF12"));
+        assert!(output.contains("running / 1.5 ms"));
+        assert!(output.contains("#1 12345678"));
+        assert!(output.contains("queued / 23.4 ms"));
+        assert!(output.contains("#2 87654321"));
+    }
+
+    #[test]
+    fn all_eight_accesses_are_reachable_without_duplicates_and_with_all_fields() {
+        let accesses: Vec<_> = (0..8).map(|i| format!(r#"{{"job_id":"JOB{i}","input_bytes":69,"width":640,"height":480,"state":"completed","result":"waited","duration_ms":18.2,"wasm_modules":["wait.wasm"],"wasm_status":"waited"}}"#)).collect();
+        for page in 0..2 {
+            let output = render_layout(&format!(
+                r#"{{"ui_page":"accesses","access_page":{page},"recent_accesses":[{}]}}"#,
+                accesses.join(",")
+            ));
+            assert_eq!(output.matches("\"label\"").count(), 8);
+            assert_eq!(output.matches("\"rows\"").count(), 4);
+            assert!(output.contains("69 B 640x480"));
+            assert!(output.contains("completed / 18.2 ms"));
+            assert!(output.contains("wait.wasm / waited"));
+            for i in 0..8 {
+                assert_eq!(
+                    output.contains(&format!("JOB{i}")),
+                    if page == 0 { i >= 4 } else { i < 4 }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn network_shows_configuration_and_summary_shows_version() {
+        let output = render_layout(
+            r#"{"ui_page":"network","ipv4":"192.0.2.10","port":8085,"endpoint":"192.0.2.10:8085","listener_state":"ready","server_message":"HTTP active","interface":"Wi-Fi/Ethernet","ip_configuration":"automatic","port_configuration":"Info.plist"}"#,
+        );
+        for value in [
+            "192.0.2.10:8085",
+            "IPv4",
+            "PORT",
+            "ready",
+            "HTTP active",
+            "Wi-Fi/Ethernet",
+            "automatic",
+            "Info.plist",
+        ] {
+            assert!(output.contains(value));
+        }
         assert_eq!(output.matches("\"label\"").count(), 8);
-        assert_eq!(output.matches("\"rows\"").count(), 4);
+        assert!(render_layout(r#"{"app_version":"0.1.1 (7)"}"#).contains("0.1.1 (7)"));
     }
 }

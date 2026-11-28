@@ -60,8 +60,13 @@ final class WorkerServiceTests: XCTestCase {
         await service.setAccepting(true)
         let first = Task { try await service.run(imageData: Data([1])) }
         try await waitUntil { await pipeline.started == [1] }
+        let initialJobs = await service.activeJobs()
+        let initialWait = try XCTUnwrap(initialJobs.first).queueWaitMS
         let second = Task { try await service.run(imageData: Data([2])) }
         try await waitUntil { await service.snapshot().queueDepth == 1 }
+        let queuedJobs = await service.activeJobs()
+        XCTAssertEqual(try XCTUnwrap(queuedJobs.first).queueWaitMS, initialWait,
+                       "A espera do ativo deve parar de crescer quando começa a execução")
         do {
             _ = try await service.run(imageData: Data([3]))
             XCTFail("A fila cheia deve recusar admissão")

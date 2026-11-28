@@ -287,6 +287,16 @@ O Wasm não controla brilho, Sleep, bloqueio automático, deslocamento de pixels
 fila ou ação de cancelamento. O botão nativo **Sleep / Acordar** permanece
 acessível mesmo com módulos antigos ou com o fallback ativo.
 
+Os botões **Resumo**, **Fila**, **Acessos** e **Rede** navegam pelos dados sem
+reduzir o texto a uma única tela. Resumo mostra versão/build, endpoint, estado,
+memória, térmico, contadores, EMA/confiança e AWAKE/SLEEP. Fila mostra todos os
+jobs ativos/aguardando, posição, estado e espera real (congelada ao iniciar o
+job). Acessos permite percorrer os oito registros recentes em duas páginas de
+quatro, incluindo bytes, dimensões, estado/resultado, duração e módulos/estado
+Wasm. Rede mostra IPv4, porta, listener, mensagem do servidor e origem da
+configuração de IP/porta. O conteúdo pode rolar; Sleep e cancelamento ficam fora
+da rolagem. Os mesmos dados estão disponíveis no fallback nativo.
+
 ABI com a memória linear exportada como `memory` e buffers UTF-8:
 
 ```text
@@ -300,9 +310,11 @@ entrada a 16 KiB, saída a 8 KiB e valida o JSON. A entrada contém `state`,
 `ipv4`, `port`, `endpoint`, `listener_state`, `interface`, `ip_configuration`,
 `port_configuration`, `thermal_state`, `available_memory_mb`, `queue_depth`,
 `active_job`, `jobs`, `completed_jobs`, `failed_jobs`, `estimated_ms`,
-`confidence`, `sleep_mode` (booleano) e até oito `recent_accesses`. O novo campo
-é aditivo: módulos antigos podem ignorá-lo, sem mudar a ABI nem o schema de
-saída. O exemplo Rust mostra `SYSTEM / AWAKE` ou `SYSTEM / SLEEP`; com hosts
+`confidence`, `sleep_mode` (booleano), `app_version` (versão e build),
+`server_message`, `ui_page` (`overview`, `queue`, `accesses`, `network`),
+`access_page` (0 ou 1) e até oito `recent_accesses`. Os campos são aditivos:
+módulos antigos podem ignorá-los, sem mudar a ABI nem o schema de saída.
+O exemplo Rust mostra `SYSTEM / AWAKE` ou `SYSTEM / SLEEP`; com hosts
 antigos sem esse campo, preserva `SYSTEM / LIVE`. Cada acesso contém bytes, dimensões
 quando disponíveis, estado/resultado, duração e módulos (`validate.wasm`,
 `wait.wasm` ou `fallback`). `/health` inclui até 64 desses resumos; a UI recebe
@@ -315,8 +327,10 @@ A saída aceita `title`, `subtitle`, `sections` (até quatro; cada seção tem
 mostra o botão pedido pelo módulo quando existe job ativo e executa o
 cancelamento no worker nativo.
 
-O exemplo `ios/VisionWorker/Examples/ui-transparent-hud.rs` monta um HUD sóbrio
-com seções Status, Network e Access/Wasm. Com Rust e o target WebAssembly:
+O exemplo `ios/VisionWorker/Examples/ui-transparent-hud.rs` renderiza o painel
+selecionado pelo host, mantendo até oito linhas e quatro seções por página.
+Para usar a navegação Wasm, compile a versão atual do exemplo; módulos anteriores
+continuam válidos, mas podem ignorar a seleção de página. Com Rust e o target WebAssembly:
 
 ```bash
 rustup target add wasm32-unknown-unknown

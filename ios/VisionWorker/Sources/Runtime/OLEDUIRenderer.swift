@@ -1,6 +1,19 @@
 import Foundation
 @_spi(Fuzzing) import WasmKit
 
+enum OLEDPage: String, CaseIterable, Hashable, Sendable {
+    case overview, queue, accesses, network
+
+    var title: String {
+        switch self {
+        case .overview: "Resumo"
+        case .queue: "Fila"
+        case .accesses: "Acessos"
+        case .network: "Rede"
+        }
+    }
+}
+
 struct OLEDUIInput: Codable, Sendable {
     struct ActiveJob: Codable, Sendable {
         let jobID: String
@@ -58,6 +71,10 @@ struct OLEDUIInput: Codable, Sendable {
     let ipConfiguration: String
     let portConfiguration: String
     let sleepMode: Bool
+    let appVersion: String
+    let serverMessage: String
+    let uiPage: String
+    let accessPage: Int
 
     enum CodingKeys: String, CodingKey {
         case state, ipv4, port, jobs, confidence, endpoint, interface, recentAccesses = "recent_accesses"
@@ -67,9 +84,12 @@ struct OLEDUIInput: Codable, Sendable {
         case listenerState = "listener_state", ipConfiguration = "ip_configuration"
         case portConfiguration = "port_configuration"
         case sleepMode = "sleep_mode"
+        case appVersion = "app_version", serverMessage = "server_message"
+        case uiPage = "ui_page", accessPage = "access_page"
     }
 
-    init(snapshot: WorkerSnapshot, ipv4: String, port: UInt16, listenerState: String, sleepMode: Bool = false) {
+    init(snapshot: WorkerSnapshot, ipv4: String, port: UInt16, listenerState: String, sleepMode: Bool = false,
+         appVersion: String = "—", serverMessage: String = "—", page: OLEDPage = .overview, accessPage: Int = 0) {
         state = snapshot.state.rawValue
         self.ipv4 = ipv4
         self.port = port
@@ -92,6 +112,10 @@ struct OLEDUIInput: Codable, Sendable {
         ipConfiguration = "Auto detectada pela interface en*"
         portConfiguration = "Info.plist WorkerPort; padrão 8085"
         self.sleepMode = sleepMode
+        self.appVersion = appVersion
+        self.serverMessage = serverMessage
+        uiPage = page.rawValue
+        self.accessPage = min(max(0, accessPage), max(0, (min(snapshot.recentAccesses.count, 8) - 1) / 4))
         recentAccesses = snapshot.recentAccesses.suffix(8).map(Access.init)
     }
 

@@ -38,6 +38,51 @@ final class OLEDUIRendererTests: XCTestCase {
         XCTAssertEqual(json["sleep_mode"] as? Bool, true)
     }
 
+    func testAllPagesReceiveVersionNetworkAndTheLastEightCompleteAccesses() throws {
+        let traces = (0..<10).map { index in
+            JobAccessTrace(jobID: "JOB\(index)", inputBytes: index + 100, width: 640, height: 480,
+                           state: .completed, result: "waited", wasmModules: ["wait.wasm"],
+                           wasmStatus: "waited", durationMS: 18.2)
+        }
+        for page in OLEDPage.allCases {
+            let input = OLEDUIInput(snapshot: snapshot(accesses: traces), ipv4: "192.0.2.10", port: 8085,
+                                    listenerState: "ready", sleepMode: true, appVersion: "0.1.1 (7)",
+                                    serverMessage: "HTTP ativo", page: page, accessPage: 1)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
+            XCTAssertEqual(json["ui_page"] as? String, page.rawValue)
+            XCTAssertEqual(json["access_page"] as? Int, 1)
+            XCTAssertEqual(json["app_version"] as? String, "0.1.1 (7)")
+            XCTAssertEqual(json["server_message"] as? String, "HTTP ativo")
+            let accesses = try XCTUnwrap(json["recent_accesses"] as? [[String: Any]])
+            XCTAssertEqual(accesses.count, 8)
+            XCTAssertEqual(accesses.first?["job_id"] as? String, "JOB2")
+            XCTAssertEqual(accesses.last?["job_id"] as? String, "JOB9")
+            XCTAssertEqual(accesses.last?["duration_ms"] as? Double, 18.2)
+            XCTAssertEqual(accesses.last?["state"] as? String, "completed")
+            XCTAssertEqual(accesses.last?["result"] as? String, "waited")
+            XCTAssertEqual(accesses.last?["wasm_status"] as? String, "waited")
+        }
+        let empty = OLEDUIInput(snapshot: snapshot(), ipv4: "192.0.2.10", port: 8085,
+                                listenerState: "ready", accessPage: 99)
+        XCTAssertEqual(empty.accessPage, 0)
+        let bounded = OLEDUIInput(snapshot: snapshot(accesses: traces), ipv4: "192.0.2.10", port: 8085,
+                                  listenerState: "ready", accessPage: 99)
+        XCTAssertEqual(bounded.accessPage, 1)
+    }
+
+    func testPagingKeepsTheEightRowFourSectionLimits() throws {
+        let row: [String: String] = ["label": "input", "value": "result", "tone": "normal"]
+        func layout(rows: Int, sections: Int) throws -> Data {
+            let groups = (0..<sections).map { index -> [String: Any] in
+                ["title": "group \(index)", "rows": Array(repeating: row, count: index == 0 ? rows : 0)]
+            }
+            return try JSONSerialization.data(withJSONObject: ["sections": groups])
+        }
+        XCTAssertNotNil(OLEDLayout.decode(try layout(rows: 8, sections: 4)))
+        XCTAssertNil(OLEDLayout.decode(try layout(rows: 9, sections: 4)))
+        XCTAssertNil(OLEDLayout.decode(try layout(rows: 8, sections: 5)))
+    }
+
     func testWasmMemoryABIProducesSectionsAndCancelControl() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wasm")
         defer { try? FileManager.default.removeItem(at: file) }

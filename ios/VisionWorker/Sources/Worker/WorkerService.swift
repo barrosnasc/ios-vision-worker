@@ -114,7 +114,7 @@ actor WorkerService {
     private let maximumWaitingJobs: Int
     private var machine = WorkerStateMachine()
     private var waiting: [Job] = []
-    private var running: (id: UUID, submittedAt: UInt64, task: Task<PipelineOutput, Error>)?
+    private var running: (id: UUID, queueWaitMS: Double, task: Task<PipelineOutput, Error>)?
     private var recent: [JobStatus] = []
     private var recentAccesses: [JobAccessTrace] = []
     private let maximumRecentJobs = 64
@@ -186,7 +186,7 @@ actor WorkerService {
         var jobs: [JobObservation] = []
         if let running {
             jobs.append(JobObservation(jobID: running.id, state: running.task.isCancelled ? .cancelling : .running,
-                                       queueWaitMS: Self.milliseconds(now - running.submittedAt), queueOrder: 0))
+                                       queueWaitMS: running.queueWaitMS, queueOrder: 0))
         }
         jobs += waiting.enumerated().map { index, job in
             JobObservation(jobID: job.id, state: .queued,
@@ -317,7 +317,7 @@ actor WorkerService {
                 try Task.checkCancellation()
                 return try await pipeline.execute(imageData: data, waitMS: waitMS)
             }
-            running = (job.id, job.submittedAt, task)
+            running = (job.id, Self.milliseconds(start - job.submittedAt), task)
             let result = await task.result
             running = nil
             if task.isCancelled {
