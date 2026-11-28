@@ -148,6 +148,8 @@ def convert_one(args, role):
         converted.save(str(package))
     report = {"schema": 1, "role": role, "onnx_sha256": sha256(onnx_path),
               "images": [{"sha256": sha256(p)} for p in args.images], "bridge": bridge_report,
+              "compute_precision": "FLOAT32", "platform": platform.platform(),
+              "onnxruntime_version": ort.__version__, "coremltools_version": ct.__version__,
               "coreml": [], "verified": False}
     (destination / "parity.json").write_text(json.dumps(report, indent=2) + "\n")
     if platform.system() != "Darwin":
@@ -155,7 +157,12 @@ def convert_one(args, role):
         return False
     model = ct.models.MLModel(str(package), compute_units=ct.ComputeUnit.ALL)
     for array, (_, reference) in zip(arrays, references):
-        report["coreml"].append(check_parity(reference, model.predict({"image_tensor": array})["result"], role))
+        actual = model.predict({"image_tensor": array})["result"]
+        # Preserve the measurement even when this image fails the certificate.
+        report["coreml"].append({"cosine": cosine(reference, actual),
+                                  "max_abs_error": float(np.max(np.abs(reference - actual)))})
+        (destination / "parity.json").write_text(json.dumps(report, indent=2) + "\n")
+        check_parity(reference, actual, role)
     report["verified"] = True
     report["minimum_cosine"] = min(x["cosine"] for x in report["coreml"])
     # JSON names match Swift's manifest schema, separate from snake-case HTTP.
@@ -217,7 +224,13 @@ def main():
             destination = args.output / role
             destination.mkdir(parents=True, exist_ok=True)
             (destination / "manifest.json").unlink(missing_ok=True)
-            (destination / "parity.json").write_text(json.dumps({"schema": 1, "role": role, "verified": False, "error": str(error)}, indent=2) + "\n")
+            report_path = destination / "parity.json"
+            try:
+                report = json.loads(report_path.read_text())
+            except (OSError, ValueError):
+                report = {"schema": 1, "role": role}
+            report.update(verified=False, error=str(error))
+            report_path.write_text(json.dumps(report, indent=2) + "\n")
             ok = False
     return 0 if ok else 1
 

@@ -4,7 +4,9 @@ import XCTest
 @MainActor
 final class CoreMLPipelineTests: XCTestCase {
     private let resources: @Sendable () -> ResourceSample = { ResourceSample(thermal: .nominal, availableMemoryBytes: 2_000_000_000) }
-    private var png: Data { Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX2kAAAAASUVORK5CYII=")! }
+    // Valid RGB PNG, including IDAT CRC; metadata-only fixtures need not decode,
+    // but these tests exercise ImageIO's actual pixel provider.
+    private var png: Data { Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC")! }
     private func wasm() -> MetadataWasmRuntime {
         let missing = URL.temporaryDirectory.appending(path: UUID().uuidString)
         return MetadataWasmRuntime(localModule: missing, bundledModule: nil, localAnalysisModule: missing, bundledAnalysisModule: nil)
