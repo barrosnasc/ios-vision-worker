@@ -127,7 +127,7 @@ struct ImageIOPipeline: ImagePipeline {
                 let shared = RequestImage(data: imageData, metadata: metadata)
                 if selection.includesThumbnail { try selection.thumbnailOptions.validate() }
                 if selection.includesThumbnail, !(await thumbnails.isAvailable()) {
-                    throw InferenceError(code: "jxl_encoder_unavailable", message: "Encoder JPEG XL indisponível; use fail-open local.", status: 501)
+                    throw InferenceError(code: "jxl_encoder_unavailable", message: "Encoders JPEG XL indisponíveis; use fail-open local.", status: 501)
                 }
                 if !selection.models.isEmpty {
                     guard let inference else { throw InferenceError(code: "inference_unavailable", message: "Runner Core ML ausente.", status: 503) }

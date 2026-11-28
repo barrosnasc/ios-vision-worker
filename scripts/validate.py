@@ -90,12 +90,16 @@ def validate_config() -> None:
     assert len(settings["MARKETING_VERSION"].split(".")) == 3
     assert all(part.isdigit() for part in settings["MARKETING_VERSION"].split("."))
     assert int(settings["CURRENT_PROJECT_VERSION"]) > 0
-    with (ROOT / "ios/VisionWorker/Examples/Cargo.toml").open("rb") as stream:
-        package = tomllib.load(stream)["package"]
-    with (ROOT / "ios/VisionWorker/Examples/Cargo.lock").open("rb") as stream:
-        packages = tomllib.load(stream)["package"]
-    locked = next(item for item in packages if item["name"] == package["name"])
-    assert package["version"] == locked["version"] == settings["MARKETING_VERSION"]
+    for crate in ("Examples", "JXLEncoder"):
+        directory = ROOT / "ios/VisionWorker" / crate
+        with (directory / "Cargo.toml").open("rb") as stream:
+            package = tomllib.load(stream)["package"]
+        with (directory / "Cargo.lock").open("rb") as stream:
+            packages = tomllib.load(stream)["package"]
+        locked = next(item for item in packages if item["name"] == package["name"])
+        assert package["version"] == locked["version"] == settings["MARKETING_VERSION"]
+    assert project["targets"]["VisionWorker"]["settings"]["base"]["SWIFT_OBJC_BRIDGING_HEADER"] == "Sources/Runtime/VisionWorker-Bridging-Header.h"
+    subprocess.run(["bash", "-n", str(ROOT / "scripts/build-jxl.sh")], check=True)
     print(f"Versão sincronizada: {settings['MARKETING_VERSION']} ({settings['CURRENT_PROJECT_VERSION']})")
     print("Plist, contratos básicos da configuração e bash dos steps: OK")
 

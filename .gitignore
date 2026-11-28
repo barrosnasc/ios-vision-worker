@@ -17,3 +17,5 @@ ios/VisionWorker/Tests/Fixtures/*
 *.mlmodelc/
 
 .venv-coreml/
+
+ios/VisionWorker/JXLEncoder/target/

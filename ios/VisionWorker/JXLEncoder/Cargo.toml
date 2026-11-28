@@ -1,0 +1,26 @@
+[package]
+name = "visionworker-jxl"
+version = "0.3.2"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+zune-core = { version = "=0.5.3", default-features = false }
+zune-jpegxl = { version = "=0.5.2", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+jxl-oxide = { version = "=0.12.6", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+# Contain codec panics at the C ABI; never unwind through Swift.
+panic = "unwind"
+
+[patch.crates-io]
+zune-jpegxl = { path = "vendor/zune-jpegxl" }

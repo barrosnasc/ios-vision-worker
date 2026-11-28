@@ -82,67 +82,90 @@ protocol ThumbnailRendering: Sendable {
     func render(_ image: RequestImage, options: ThumbnailOptions) async throws -> ThumbnailResult
 }
 
-/// Native ImageIO only. No JPEG/WebP substitution and no Core ML/cache access.
-/// A cached encode/decode probe establishes capability on the running OS/device.
+/// Native ImageIO when its encode/decode probe passes; statically linked Rust
+/// lossless fallback otherwise. Neither backend touches Core ML or its cache.
 actor JXLThumbnailRenderer: ThumbnailRendering {
-    private var available: Bool?
+    private struct Encoders: Sendable {
+        var native: Bool
+        let rust: Bool
+        var available: Bool { native || rust }
+    }
+    private var encoders: Encoders?
+    private let allowNative: Bool
     private let queue = DispatchQueue(label: "br.com.visionworker.thumbnail", qos: .utility)
     static let typeIdentifier = "public.jpeg-xl"
 
-    func isAvailable() async -> Bool {
-        if let available { return available }
-        let value = await withCheckedContinuation { continuation in
+    init(allowNative: Bool = true) { self.allowNative = allowNative }
+
+    private func checkedEncoders() async -> Encoders {
+        if let encoders { return encoders }
+        let useNative = allowNative
+        let value: Encoders = await withCheckedContinuation { continuation in
             queue.async {
-                let result: Bool = autoreleasepool {
-                    guard (CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []).contains(Self.typeIdentifier),
+                let result: Encoders = autoreleasepool {
+                    guard let space = CGColorSpace(name: CGColorSpace.sRGB),
                           let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
-                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                            space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return Encoders(native: false, rust: false) }
                     context.setFillColor(red: 0.3, green: 0.6, blue: 0.9, alpha: 1)
                     context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
-                    guard let image = context.makeImage(), let bytes = try? Self.encode(image, quality: 0.82),
-                          let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                          let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
-                    return decoded.width == 8 && decoded.height == 8
+                    guard let image = context.makeImage() else { return Encoders(native: false, rust: false) }
+                    func verified(_ bytes: Data?) -> Bool {
+                        guard let bytes, Self.hasJXLSignature(bytes),
+                              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                              let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+                        return decoded.width == 8 && decoded.height == 8
+                    }
+                    let native = useNative && (CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []).contains(Self.typeIdentifier)
+                        && verified(try? Self.encodeNative(image, quality: 0.82))
+                    let rust = verified(try? RustJXLEncoder.encode(image, quality: 0.82))
+                    return Encoders(native: native, rust: rust)
                 }
                 continuation.resume(returning: result)
             }
         }
-        available = value
+        encoders = value
         return value
     }
+
+    func isAvailable() async -> Bool { await checkedEncoders().available }
 
     func render(_ image: RequestImage, options: ThumbnailOptions) async throws -> ThumbnailResult {
         try options.validate()
         try Task.checkCancellation()
-        guard await isAvailable() else {
-            throw InferenceError(code: "jxl_encoder_unavailable", message: "Encoder JPEG XL indisponível neste dispositivo; use fail-open local.", status: 501)
+        let supported = await checkedEncoders()
+        guard supported.available else {
+            throw InferenceError(code: "jxl_encoder_unavailable", message: "Encoders JPEG XL indisponíveis; use fail-open local.", status: 501)
         }
-        let result: Result<ThumbnailResult, Error> = await withCheckedContinuation { continuation in
+        let encoded: (ThumbnailResult, Bool) = try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                let result: Result<ThumbnailResult, Error> = autoreleasepool {
+                let result: Result<(ThumbnailResult, Bool), Error> = autoreleasepool {
                     Result {
                         let thumbnail = try image.thumbnail(maxSize: options.maxSize)
-                        let bytes = try Self.encode(thumbnail, quality: options.quality)
-                        return ThumbnailResult(dataBase64: bytes.base64EncodedString(), format: "jxl", mimeType: "image/jxl",
-                                               width: thumbnail.width, height: thumbnail.height, byteSize: bytes.count)
+                        let native: (() throws -> Data)? = supported.native ? { try Self.encodeNative(thumbnail, quality: options.quality) } : nil
+                        let (bytes, nativeFailed) = try Self.encodeWithFallback(thumbnail, quality: options.quality, native: native)
+                        return (ThumbnailResult(dataBase64: bytes.base64EncodedString(), format: "jxl", mimeType: "image/jxl",
+                            width: thumbnail.width, height: thumbnail.height, byteSize: bytes.count), nativeFailed)
                     }
                 }
-                continuation.resume(returning: result)
+                continuation.resume(with: result)
             }
         }
-        try Task.checkCancellation() // synchronous ImageIO must exit before FIFO advances
-        do { return try result.get() }
-        catch let error as InferenceError {
-            if ["jxl_encoder_unavailable", "jxl_encoding_failed"].contains(error.code) { available = false }
-            throw error
-        }
+        if encoded.1 { encoders?.native = false }
+        try Task.checkCancellation() // both synchronous encoders must exit before FIFO advances
+        return encoded.0
+    }
+
+    nonisolated static func encodeWithFallback(_ image: CGImage, quality: Double,
+                                                native: (() throws -> Data)?) throws -> (Data, Bool) {
+        if let native, let bytes = try? native(), hasJXLSignature(bytes) { return (bytes, false) }
+        return (try RustJXLEncoder.encode(image, quality: quality), native != nil)
     }
 
     nonisolated static func hasJXLSignature(_ data: Data) -> Bool {
         data.starts(with: [0xff, 0x0a]) || data.starts(with: [0, 0, 0, 12, 0x4a, 0x58, 0x4c, 0x20, 13, 10, 0x87, 10])
     }
 
-    nonisolated static func encode(_ image: CGImage, quality: Double) throws -> Data {
+    nonisolated static func encodeNative(_ image: CGImage, quality: Double) throws -> Data {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, typeIdentifier as CFString, 1, nil) else {
             throw InferenceError(code: "jxl_encoder_unavailable", message: "ImageIO não oferece destino JPEG XL; use fail-open local.", status: 501)

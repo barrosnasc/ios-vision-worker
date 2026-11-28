@@ -70,6 +70,9 @@ jobs:
           cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
           cp build/wasm/ui.wasm ios/VisionWorker/Resources/ui.wasm
 
+      - name: Build and test static Rust JXL encoder for iPhone and simulator
+        run: scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl"
+
       - name: Set up Python for measured Core ML test fixtures
         uses: actions/setup-python@v5
         with:

@@ -4,12 +4,13 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão **0.3.1 (13)** acrescenta o step stateless `thumbnail` JPEG XL ao
-pipeline com inferência Core ML sob demanda para SigLIP, DINO, CCIP e Danbooru;
+A versão **0.3.2 (14)** inclui um encoder JXL Rust embutido para o step stateless
+`thumbnail`, permitindo gerar miniaturas mesmo sem escrita JXL no ImageIO. O
+pipeline mantém inferência Core ML sob demanda para SigLIP, DINO, CCIP e Danbooru;
 os pesos são instalados separadamente em Documents/models/.
 A versão e o build ficam em `MARKETING_VERSION` e `CURRENT_PROJECT_VERSION`
 no `project.yml`; o `Info.plist` referencia esses valores e o HUD lê o bundle
-resolvido. O módulo Rust acompanha a versão do app em `Cargo.toml`/`Cargo.lock`.
+resolvido. Os módulos Rust acompanham a versão do app em `Cargo.toml`/`Cargo.lock`.
 `/health` não define uma versão independente do servidor. O workflow
 `Build unsigned iOS IPA` dispara com push na `main` (ou `workflow_dispatch`),
 sem exigir tags ou interpretar o número da versão como gatilho.
@@ -29,7 +30,8 @@ ios/VisionWorker/
     App/                          composição SwiftUI e AppState (@MainActor)
     Worker/                       estado, recursos, FIFO e EMA
     HTTP/                         NWListener, parser HTTP e IP local
-    Pipeline/                     ImageIO fora da main thread
+    Pipeline/                     ImageIO e adapter Rust JXL fora da main thread
+  JXLEncoder/                     encoder estático Rust e ABI C (sem slot ML)
     Runtime/                      ABI Wasm de pipeline e renderização OLED
     Models/                       runner Core ML e cache de 1 slot
     UI/                           OLEDStatusView
@@ -213,9 +215,13 @@ curl --fail-with-body -H 'Content-Type: application/json' \
 O payload JSON de execução usa, por exemplo,
 `{"image_base64":"...","steps":["thumbnail"],"thumb_max_size":512,"thumb_quality":0.82}`.
 `thumb_max_size` é inteiro, padrão 512, limitado a 1–4096 pixels para limitar
-alocações; `thumb_quality` é finito entre 0.1 e 1.0, padrão 0.82, passado a
-`kCGImageDestinationLossyCompressionQuality`. O maior lado é limitado ao tamanho
-original: imagens pequenas não sofrem upscale. EXIF é aplicado aos pixels.
+alocações; `thumb_quality` é finito entre 0.1 e 1.0, padrão 0.82. No encoder
+nativo é passado a `kCGImageDestinationLossyCompressionQuality`. O fallback
+[zune-jpegxl 0.5.2](https://docs.rs/zune-jpegxl/0.5.2/zune_jpegxl/) é **lossless**:
+aceita/valida esse mesmo parâmetro, mas preserva os pixels em todas as qualidades;
+não usa quantização nem promete reduzir bytes ao diminuir `thumb_quality`.
+O esforço de compressão é fixo em 32 e a execução é single-threaded. O maior
+lado é limitado ao tamanho original: imagens pequenas não sofrem upscale. EXIF é aplicado aos pixels.
 A miniatura é convertida para RGB/sRGB opaco de 8 bits (alpha sobre branco),
 sem metadados pessoais. O pré-processamento dos modelos permanece independente,
 preservando a leitura de amostras e o perfil Python existente.
@@ -237,13 +243,34 @@ a resolução solicitadas. Bitmaps existem somente durante o pedido.
 `thumbnail` após um teste real de encoding, assinatura e decode de um JXL 8×8
 no próprio dispositivo/runtime. A existência da [UTI public.jpeg-xl](https://developer.apple.com/documentation/uniformtypeidentifiers/uttypejpegxl)
 não garante escrita; [ImageIO informa seus destinos disponíveis](https://developer.apple.com/documentation/imageio/cgimagedestinationcopytypeidentifiers%28%29).
-A implementação usa o encoder nativo; não incorpora um encoder Rust adicional.
-Sem suporte funcional, responde **501 `jxl_encoder_unavailable`** para fail-open
-local. Se a finalização ou assinatura falhar, responde **422
-`jxl_encoding_failed`** e retira a capability nesta sessão. Nunca substitui por
-JPEG/WebP. Imagem inválida retorna **422 `invalid_image`**; parâmetros inválidos
-retornam **400**. Falhas de thumbnail após inferência preservam o modelo ativo e
-os metadados/tempos dos passos já executados no histórico.
+A partir de 0.3.2 (14), a capability testa tanto o ImageIO quanto o encoder
+Rust ligado estaticamente. Usa ImageIO somente quando o probe de escrita funciona;
+sem suporte nativo ou se a finalização falhar, usa Rust automaticamente. A falta
+de encoder nativo **não retorna `jxl_encoder_unavailable`** quando o fallback
+está funcional. `501 jxl_encoder_unavailable` fica reservado à falha dos dois
+probes, e falhas reais de encoding retornam **422 `jxl_encoding_failed`**.
+Nunca substitui por JPEG/WebP. Imagem inválida retorna **422 `invalid_image`**;
+parâmetros inválidos retornam **400**. Falhas após inferência preservam o modelo
+ativo e os metadados/tempos dos passos já executados no histórico.
+
+`JXLEncoder/` contém a crate `visionworker-jxl`, o header C e os locks de
+versões. A ABI `vw_jxl_encode` recebe RGB8/RGBA8 sRGB contíguo, dimensões e
+quality, retorna um buffer com proprietário Rust e um código de status;
+`vw_jxl_free` libera e zera o handle. O adapter Swift copia os bytes para `Data`
+e sempre libera o buffer. Limites de 1–4096 por lado, tamanho exato do buffer,
+quality finita e contenção de panic são verificados na fronteira FFI. O decode,
+EXIF, resize e conversão para sRGB continuam no host, na fila utility; a FIFO
+espera a saída síncrona do encoder inclusive após cancelamento.
+
+O CI executa `scripts/build-jxl.sh` antes de gerar o projeto. Esse script testa
+a crate e a ABI C no host e cria `build/jxl/VisionWorkerJXL.xcframework` estático para
+`aarch64-apple-ios` e simulador universal (`aarch64-apple-ios-sim` e
+`x86_64-apple-ios`). Não exige CMake, libjxl instalado, frameworks dinâmicos,
+extensões, assinatura adicional ou novos App IDs. Só zune-jpegxl/zune-core entram
+no app; jxl-oxide é um decoder independente usado apenas nos testes Rust.
+As licenças acompanham o bundle. Uma cópia vendorizada de zune-jpegxl fixa uma
+correção para imagens com um lado de 1 pixel, sem upscale ou padding;
+[PATCHES.md](ios/VisionWorker/JXLEncoder/PATCHES.md) registra origem, hash e alterações.
 
 HUD Swift e `ui.wasm` exibem contagem JXL no resumo e bytes/tempo no painel
 Dados, preservando badges e eventos do cache. O histórico não guarda base64 nem
@@ -252,10 +279,12 @@ falhas ficam fora dele e da EMA, como os demais steps.
 
 Os XCTest cobrem contrato raw/JSON/multipart, EXIF 1–8, resize, reutilização,
 slot real DINO/CCIP/tagger, telemetria, falha pós-inferência e capability.
-Os testes que exigem **encoding JXL real** usam `XCTSkip` quando o runtime não
-o oferece; os testes de resize/EXIF e erros continuam executáveis. O teste de
-sucesso deve também rodar no iPhone para confirmar o encoder daquele iOS; não
-há garantia de suporte baseada apenas no chip Apple Silicon.
+Os testes Swift forçam o encoder Rust sem suporte nativo, incluindo capability,
+HTTP 200, magic bytes, dimensões, qualidades 0.1/0.82/1.0, tamanho 1×1 e cache de
+DINO/CCIP/tagger, sem `XCTSkip` por ausência do encoder ImageIO. Os testes Rust
+fazem roundtrip lossless RGB/RGBA com jxl-oxide (inclusive 1×N/N×1), validam
+parâmetros/limites e o ciclo de alocação/free da ABI C. Valide também no iPhone
+real a integração com o decoder ImageIO e os modelos de produção.
 
 ### Checklist macOS/Xcode e iPhone real
 
@@ -273,6 +302,7 @@ python3.11 -m venv .venv-coreml
 .venv-coreml/bin/python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
 rustup toolchain install 1.96.0 --profile minimal --target wasm32-unknown-unknown
 rustup run 1.96.0 scripts/build-wasm.sh build/wasm
+rustup run 1.96.0 scripts/build-jxl.sh build/jxl
 cp build/wasm/analyze.wasm build/wasm/ui.wasm ios/VisionWorker/Resources/
 xcodegen generate --spec ios/VisionWorker/project.yml
 SIMULATOR_ID=$(xcrun simctl list devices available --json | python3.11 -c 'import json,sys; print(next(d["udid"] for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r and int(r.rsplit(".iOS-", 1)[1].split("-")[0]) >= 18 for d in ds if d.get("isAvailable") and d["name"].startswith("iPhone")))')
@@ -289,8 +319,8 @@ xcodebuild -project ios/VisionWorker/VisionWorker.xcodeproj -scheme VisionWorker
 ```
 
 O simulador precisa ter um runtime iOS 18 ou posterior instalado. Esses comandos
-tratam warnings como erros. `XCTSkip` nos testes JXL significa falta do encoder
-naquele runtime; não comprova geração JXL no iPhone.
+tratam warnings como erros. O teste JXL deve passar mesmo sem encoder nativo do
+ImageIO; um fallback Rust funcional é obrigatório no simulador e no device.
 
 Para o teste real abaixo, deixe o app ativo na LAN, sem outros clientes e sem
 conservação/aviso de memória. Instale antes o **modelo DINO de produção com
@@ -331,7 +361,9 @@ PYJXL
 ```
 
 Se `thumbnail` não estiver em `supported_steps`, interrompa o caminho de sucesso:
-o retorno esperado para uma imagem válida é **501**, não um arquivo alternativo.
+isso indica que ambos os probes falharam; o retorno para uma imagem válida é
+**501**, não um arquivo alternativo. A ausência de escrita nativa sozinha não
+deve causar isso, pois o Rust está embutido.
 Para inspecioná-lo, use `curl -sS -w '\nHTTP %{http_code}\n'` com o mesmo POST
 isolado, sem `--fail-with-body`. Um POST com `--data-binary 'imagem-invalida'`
 e `Content-Type: image/jpeg` deve responder **422 `invalid_image`**.

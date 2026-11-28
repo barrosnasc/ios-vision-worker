@@ -16,8 +16,8 @@ options:
   developmentLanguage: pt-BR
 settings:
   base:
-    MARKETING_VERSION: "0.3.1"
-    CURRENT_PROJECT_VERSION: "13"
+    MARKETING_VERSION: "0.3.2"
+    CURRENT_PROJECT_VERSION: "14"
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     CODE_SIGNING_ALLOWED: "NO"
@@ -28,6 +28,10 @@ targets:
   VisionWorker:
     type: application
     dependencies:
+      - framework: ../../build/jxl/VisionWorkerJXL.xcframework
+        embed: false
+      - sdk: libiconv.tbd
+      - sdk: libresolv.tbd
       - package: WasmKit
       - package: SwiftSystem
         product: SystemPackage
@@ -41,6 +45,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: br.com.visionworker.app
         PRODUCT_NAME: VisionWorker
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Runtime/VisionWorker-Bridging-Header.h
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: Resources/Info.plist
         SUPPORTS_MACCATALYST: "NO"

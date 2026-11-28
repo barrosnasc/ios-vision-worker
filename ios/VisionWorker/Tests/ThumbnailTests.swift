@@ -26,9 +26,10 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return data as Data
     }
-    private func nativeEncoder() async throws -> JXLThumbnailRenderer {
-        let renderer = JXLThumbnailRenderer()
-        guard await renderer.isAvailable() else { throw XCTSkip("ImageIO neste runtime não oferece encoding JXL; o contrato 501 é testado separadamente.") }
+    private func bundledEncoder() async throws -> JXLThumbnailRenderer {
+        let renderer = JXLThumbnailRenderer(allowNative: false)
+        let available = await renderer.isAvailable()
+        XCTAssertTrue(available, "Bundled Rust encoder must work without ImageIO write support")
         return renderer
     }
     private func decoded(_ result: ThumbnailResult) throws -> CGImage {
@@ -61,8 +62,8 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertTrue(JXLThumbnailRenderer.hasJXLSignature(Data([0xff, 0x0a])))
     }
 
-    func testNativeThumbnailAlonePreservesLoadedSlotAndPublishesTelemetry() async throws {
-        let renderer = try await nativeEncoder()
+    func testRustThumbnailAlonePreservesLoadedSlotAndPublishesTelemetry() async throws {
+        let renderer = try await bundledEncoder()
         let runner = try runner()
         let bytes = try fixture()
         let pipeline = ImageIOPipeline(wasm: wasm(), inference: runner, thumbnails: renderer)
@@ -97,8 +98,8 @@ final class ThumbnailTests: XCTestCase {
         await runner.releaseActiveModel()
     }
 
-    func testNativeCombinedDinoAndCCIPReuseOneDecodeAndKeepRealModel() async throws {
-        let renderer = try await nativeEncoder()
+    func testRustCombinedDinoAndCCIPReuseOneDecodeAndKeepRealModel() async throws {
+        let renderer = try await bundledEncoder()
         let runner = try runner()
         let bytes = try fixture(width: 800, height: 600)
         let pipeline = ImageIOPipeline(wasm: wasm(), inference: runner, thumbnails: renderer)
@@ -118,8 +119,8 @@ final class ThumbnailTests: XCTestCase {
         await runner.releaseActiveModel()
     }
 
-    func testNativeCombinedTaggerSharesJPEGDraftWhenSufficient() async throws {
-        let renderer = try await nativeEncoder()
+    func testRustCombinedTaggerSharesJPEGDraftWhenSufficient() async throws {
+        let renderer = try await bundledEncoder()
         let runner = try runner()
         let pipeline = ImageIOPipeline(wasm: wasm(), inference: runner, thumbnails: renderer)
         var selection = try PipelineSelection.parse(models: nil, steps: "tagger,thumbnail")
@@ -135,6 +136,50 @@ final class ThumbnailTests: XCTestCase {
         let active = await runner.activeModel
         XCTAssertEqual(active, "danbooru")
         await runner.releaseActiveModel()
+    }
+
+    func testRustQualityRangeRoundtripsDimensionsAndNeverReturnsUnavailable() async throws {
+        let renderer = try await bundledEncoder()
+        let pipeline = ImageIOPipeline(wasm: wasm(), thumbnails: renderer)
+        let bytes = try fixture(width: 17, height: 9)
+        let original = try await Task.detached(priority: .utility) {
+            try ImagePreprocessor.decode(bytes, metadata: ImageMetadata(width: 17, height: 9, format: "public.tiff", frameCount: 1), draftSize: nil)
+        }.value
+        var selection = try PipelineSelection.parse(models: nil, steps: "thumbnail")
+        for quality in [0.1, 0.82, 1.0] {
+            selection.thumbnailOptions.quality = quality
+            let output = try await pipeline.execute(imageData: bytes, waitMS: nil, selection: selection)
+            let image = try decoded(XCTUnwrap(output.thumbnail))
+            XCTAssertEqual(image.width, 17)
+            XCTAssertEqual(image.height, 9)
+            let encoded = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(output.thumbnail).dataBase64))
+            let actual = try await Task.detached(priority: .utility) {
+                try ImagePreprocessor.decode(encoded, metadata: ImageMetadata(width: 17, height: 9, format: "public.jpeg-xl", frameCount: 1), draftSize: nil)
+            }.value
+            XCTAssertEqual(actual.pixels, original.pixels, "Lossless RGB order/orientation at quality \(quality)")
+        }
+        let tiny = try await pipeline.execute(imageData: fixture(width: 1, height: 1), waitMS: nil, selection: selection)
+        let image = try decoded(XCTUnwrap(tiny.thumbnail))
+        XCTAssertEqual(image.width, 1)
+        XCTAssertEqual(image.height, 1)
+    }
+
+    func testNativeFinalizationFailureFallsBackToRustInsteadOfUnavailable() async throws {
+        let bytes = try fixture(width: 17, height: 9)
+        let encoded = try await Task.detached(priority: .utility) {
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let (result, nativeFailed) = try JXLThumbnailRenderer.encodeWithFallback(image, quality: 0.82) {
+                throw InferenceError(code: "jxl_encoding_failed", message: "Injected native finalize failure")
+            }
+            XCTAssertTrue(nativeFailed)
+            return result
+        }.value
+        XCTAssertTrue(JXLThumbnailRenderer.hasJXLSignature(encoded))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(encoded as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(image.width, 17)
+        XCTAssertEqual(image.height, 9)
     }
 
     func testResizeWithoutEncoderNoUpscaleAspectRatioAndAllEXIFOrientations() async throws {
@@ -273,10 +318,11 @@ final class ThumbnailTests: XCTestCase {
         }
     }
 
-    func testActualHealthCapabilityMatchesNativeProbe() async throws {
-        let renderer = JXLThumbnailRenderer()
+    func testHealthAdvertisesThumbnailWithoutNativeEncoder() async throws {
+        let renderer = JXLThumbnailRenderer(allowNative: false)
         let worker = WorkerService(pipeline: ImageIOPipeline(wasm: wasm(), thumbnails: renderer), sampleResources: resources)
         let available = await renderer.isAvailable()
+        XCTAssertTrue(available)
         let response = await PipelineRouter.route(HTTPRequest(method: "GET", path: "/health", headers: [:], body: Data()), worker: worker)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
         XCTAssertEqual((json["supported_steps"] as? [String])?.contains("thumbnail"), available)
