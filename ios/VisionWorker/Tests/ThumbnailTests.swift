@@ -207,6 +207,51 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertLessThan(thumbnail.byteSize * 3, try XCTUnwrap(lossless.thumbnail).byteSize)
     }
 
+    func testCancellationAfterAnalysisPreservesMetadataAndSkipsThumbnail() async throws {
+        let analysis = CancellationAnalysisGate()
+        let cache = ThumbnailCacheProbe()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let worker = WorkerService(pipeline: ImageIOPipeline(wasm: analysis, thumbnails: UnavailableThumbnailRenderer()),
+            cache: cache, estimator: DurationEstimator(file: file), sampleResources: resources)
+        await worker.setAccepting(true)
+        let bytes = try fixture(width: 40, height: 30), id = UUID()
+        let request = Task {
+            await PipelineRouter.route(HTTPRequest(method: "POST", path: "/pipelines/run",
+                headers: ["content-type": "image/tiff"], body: bytes,
+                query: ["job_id": id.uuidString, "steps": "thumbnail"]), worker: worker)
+        }
+        for _ in 0..<400 {
+            let hasStarted = await analysis.started
+            if hasStarted { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let started = await analysis.started
+        XCTAssertTrue(started)
+        guard started else {
+            request.cancel()
+            await analysis.release()
+            throw CancellationError()
+        }
+        let cancellation = await worker.cancelResult(id: id)
+        XCTAssertEqual(cancellation.status, "canceled")
+        await analysis.release()
+        let response = await request.value
+        XCTAssertEqual(response.status, 409)
+        let snapshot = await worker.snapshot()
+        let trace = try XCTUnwrap(snapshot.recentAccesses.last)
+        XCTAssertEqual(trace.state, .cancelled)
+        XCTAssertEqual(trace.width, 40)
+        XCTAssertEqual(trace.height, 30)
+        XCTAssertEqual(trace.wasmModules, ["analyze.wasm"])
+        XCTAssertEqual(snapshot.activeModel, "dino")
+        XCTAssertEqual(snapshot.thumbnailsGenerated, 0)
+        XCTAssertEqual(snapshot.completedJobs, 0)
+        XCTAssertEqual(snapshot.failedJobs, 0)
+        let releases = await cache.releaseCount
+        XCTAssertEqual(releases, 0)
+    }
+
     func testCancelledGCDThumbnailSkipsDecodeAndFreesItsQueuedWork() async throws {
         let queue = DispatchQueue(label: "test.thumbnail.cancel")
         let renderer = JXLThumbnailRenderer(queue: queue)
@@ -440,4 +485,16 @@ private actor ThumbnailCacheProbe: ModelCache {
     var activeModel: String? { "dino" }
     private(set) var releaseCount = 0
     func releaseActiveModel() { releaseCount += 1 }
+}
+
+private actor CancellationAnalysisGate: WasmRuntime {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+    private(set) var started = false
+    func processMetadata(_ metadata: ImageMetadata, waitMS: UInt32?) async throws -> WasmStepResult {
+        started = true
+        if !released { await withCheckedContinuation { continuation = $0 } }
+        return WasmStepResult(engine: "test", status: "analyzed", modules: ["analyze.wasm"])
+    }
+    func release() { released = true; continuation?.resume(); continuation = nil }
 }

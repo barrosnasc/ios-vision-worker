@@ -121,10 +121,10 @@ struct ImageIOPipeline: ImagePipeline {
         do {
             inference?.reportActivity(.analysis, model: nil)
             let wasmResult = try await wasm.processMetadata(metadata, waitMS: waitMS)
-            try Task.checkCancellation()
             var output = PipelineOutput(image: metadata, metadataMS: milliseconds, wasm: wasmResult)
             var thumbnailStart: UInt64?
             do {
+                try Task.checkCancellation()
                 let shared = RequestImage(data: imageData, metadata: metadata)
                 if selection.includesThumbnail { try selection.thumbnailOptions.validate() }
                 if selection.includesThumbnail, !(await thumbnails.isAvailable()) {
