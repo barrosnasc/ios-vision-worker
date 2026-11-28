@@ -171,7 +171,7 @@ final class AppState: ObservableObject {
         writeBrightness(min(readBrightness(), 0.12))
     }
 
-    var maximumAccessPage: Int { max(0, (min(snapshot?.recentAccesses.count ?? 0, 8) - 1) / 4) }
+    var maximumAccessPage: Int { max(0, (min(snapshot?.recentAccesses.count ?? 0, 8) - 1) / (uiPage == .metadata ? 1 : 4)) }
 
     var oledInput: OLEDUIInput? {
         snapshot.map {

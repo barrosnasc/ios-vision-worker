@@ -76,7 +76,8 @@ final class PhaseTwoTests: XCTestCase {
     func testWasmFallbackThenLocalValidation() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
-        let runtime = MetadataWasmRuntime(localModule: file, bundledModule: nil)
+        let runtime = MetadataWasmRuntime(localModule: file, bundledModule: nil,
+                                          localAnalysisModule: file.appendingPathExtension("analysis"), bundledAnalysisModule: nil)
         let square = ImageMetadata(width: 2, height: 2, format: "test", frameCount: 1)
         let native = try await runtime.processMetadata(square)
         XCTAssertEqual(native.status, "fallback")
@@ -87,6 +88,8 @@ final class PhaseTwoTests: XCTestCase {
         do {
             _ = try await runtime.processMetadata(ImageMetadata(width: 2, height: 3, format: "test", frameCount: 1))
             XCTFail("Expected rejection from Wasm")
-        } catch WasmStepError.rejected {}
+        } catch let failure as WasmExecutionFailure {
+            guard case WasmStepError.rejected = failure.cause else { throw failure }
+        }
     }
 }

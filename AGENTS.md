@@ -10,7 +10,7 @@ extensão. Na conta gratuita há **3 apps ativos** (incluindo AltStore), até
 **10 App IDs registrados em 7 dias**, e renovação da assinatura a cada 7 dias.
 Não confundir o limite de apps ativos com o de App IDs.
 
-A Fase 2 acrescenta estimativas persistentes e validação modular Wasm ao worker
+A Fase 2 acrescenta estimativas persistentes, análise de metadados e validação modular Wasm ao worker
 ImageIO. O build resolve WasmKit pelo SwiftPM via XcodeGen no runner macos-15.
 Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 
@@ -36,7 +36,11 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   Support. `POST /pipelines/estimate` recebe `input_bytes`; run publica
   `estimated_ms` e `confidence` e revalida `X-Max-Budget-MS` antes de executar.
 - Guardar em memória os últimos 64 resumos de acesso (bytes, dimensões,
-  resultado e módulos Wasm), sem conteúdo de imagem. Desconexão/timeout cancela
+  resultado, pedido, metadados, análise e módulos Wasm tentados), sem conteúdo de imagem.
+  Preservar o UUID completo no HTTP e os dados extraídos antes de falhas posteriores.
+  `avg_ms` usa os últimos 64 sucessos sem espera (fila + execução); a série de
+  até 30 pontos tem intervalo mínimo de 2 s, ocupação FIFO real e latência
+  desconhecida quando não há conclusões. Uso não representa CPU/GPU. Desconexão/timeout cancela
   a Task da requisição e encaminha cancelamento cooperativo ao worker; a FIFO
   só avança depois da saída do pipeline ativo.
 - Ao parar o listener por background, remover jobs aceitos que aguardam e
@@ -46,7 +50,13 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   não entram nos contadores. Proteger start/stop com gerações para ignorar
   callbacks atrasados quando o app alternar rapidamente entre background e
   primeiro plano.
-- `Runtime/` interpreta validate.wasm via WasmKit, sem imports do host. Usar
+- `Runtime/` interpreta `analyze.wasm` (Rust determinístico, compilado em release
+  e incluído no bundle pelo CI), com ABI JSON `alloc/analyze_metadata`, memória
+  exportada e ponteiro/tamanho empacotados como no HUD. A análise usa somente
+  metadados do ImageIO (orientação, proporção, pixels/MP, frames, alpha e triagem);
+  não decodificar bitmap nem inventar luminância/contraste. Validar schema e
+  limitar entrada/saída a 4 KiB. `validate.wasm` mantém sua ABI independente.
+  O runtime interpreta validate.wasm via WasmKit, sem imports do host. Usar
   Documents antes do bundle e fallback nativo apenas para ausência de módulo.
   `X-Wasm-Wait-MS` ativa a etapa de teste `wait.wasm`, que importa
   `env.wait_ms` com espera limitada e checagens de cancelamento. Jobs cancelados
@@ -55,8 +65,9 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   Entrada/saída são JSON UTF-8 na memória linear: `alloc(i32)->i32` devolve a
   área de entrada e `render_ui(i32,i32)->i64` devolve `(out_ptr << 32) | out_len`.
   Limitar cada renderização a 8 linhas e 4 seções. Os painéis Resumo/Fila/Acessos/
-  Rede são selecionados no host por `ui_page`; `access_page` pagina quatro dos
-  oito acessos recentes por vez. Enviar `app_version` e `server_message` para
+  Dados/Uso/Rede são selecionados no host por `ui_page`; `access_page` pagina quatro dos
+  oito acessos recentes por vez; Dados pagina um acesso por vez. Uso recebe
+  `avg_ms`, `latency_samples` e `usage_series`, com sparklines de ocupação/latência. Enviar `app_version` e `server_message` para
   observabilidade; preservar os mesmos dados no fallback nativo e manter os
   controles Sleep/cancelamento fora da rolagem. Ausência, trap, limite ou JSON inválido
   usa a OLED SwiftUI nativa. `sleep_mode` é um booleano aditivo na entrada;

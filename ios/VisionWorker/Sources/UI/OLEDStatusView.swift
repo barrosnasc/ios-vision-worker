@@ -13,7 +13,7 @@ struct OLEDStatusView: View {
             Color.black.ignoresSafeArea()
             VStack(alignment: .leading, spacing: 20) {
                 pagePicker
-                if appState.uiPage == .accesses { accessNavigation }
+                if appState.uiPage == .accesses || appState.uiPage == .metadata { accessNavigation }
                 ScrollView {
                     Group {
                         if let layout = appState.oledLayout { customLayout(layout) }
@@ -47,7 +47,7 @@ struct OLEDStatusView: View {
     }
 
     private var pagePicker: some View {
-        HStack {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 4) {
             ForEach(OLEDPage.allCases, id: \.self) { page in
                 Button { appState.selectPage(page) } label: {
                     Text(page.title)
@@ -127,6 +127,9 @@ struct OLEDStatusView: View {
                 ForEach(Array(input.jobs.enumerated()), id: \.offset) { _, job in
                     line("\(job.queueOrder) / \(job.jobID)", job.state)
                     line("Tempo na fila", String(format: "%.1f ms", job.queueWaitMS))
+                    if let request = job.request {
+                        line("Pedido", "\(request.contentType) / \(request.inputBytes) B / wait \(request.waitMS.map(String.init) ?? "—") ms")
+                    }
                 }
             }
         case .accesses:
@@ -140,6 +143,46 @@ struct OLEDStatusView: View {
                     line("Módulos Wasm", access.wasmModules.isEmpty ? "nenhum" : access.wasmModules.joined(separator: " + "))
                     line("Estado Wasm", access.wasmStatus ?? "—")
                 }
+            }
+        case .metadata:
+            if let access = input.recentAccesses.reversed().dropFirst(input.accessPage).first {
+                nativeSection("JOB / \(access.jobID)") {
+                    line("Pedido", access.request?.mode ?? "—")
+                    line("Tipo / bytes", "\(access.request?.contentType ?? "—") / \(access.inputBytes) B")
+                    line("Espera / orçamento", "\(access.request?.waitMS.map(String.init) ?? "—") / \(access.request?.maxBudgetMS.map { String(format: "%.1f", $0) } ?? "—") ms")
+                    line("Módulo solicitado", access.request?.analysisModule ?? "—")
+                }
+                nativeSection("METADADOS / IMAGEIO") {
+                    if let image = access.image {
+                        line("Formato", image.format)
+                        line("Resolução / frames", "\(image.width)x\(image.height) / \(image.frameCount)")
+                        line("Orientação / bits / alpha", "\(image.orientation) / \(image.bitDepth.map(String.init) ?? "—") / \(image.hasAlpha.map(String.init) ?? "—")")
+                    } else { line("Imagem", "metadados indisponíveis") }
+                }
+                nativeSection("ANÁLISE / WASM") {
+                    if let analysis = access.analysis {
+                        line("Exibição / proporção", "\(analysis.displayWidth)x\(analysis.displayHeight) / \(analysis.aspectRatio)")
+                        line("Área", String(format: "%.3f MP / %llu pixels", analysis.megapixels, analysis.pixelCount))
+                        line("Triagem", analysis.flags.isEmpty ? "nenhuma flag" : analysis.flags.joined(separator: " + "))
+                        line("Pixels amostrados", analysis.pixelsSampled ? "sim" : "não; análise de metadados")
+                    } else { line("Análise", "indisponível") }
+                    line("Executado", access.wasmModules.joined(separator: " + "))
+                    line("Resultado", "\(access.state) / \(access.result) / \(String(format: "%.1f ms", access.durationMS))")
+                }
+            } else { line("Dados", "nenhuma requisição nesta sessão") }
+        case .usage:
+            nativeSection("LATÊNCIA / SUCESSOS SEM ESPERA DE TESTE") {
+                line("Média / amostras", "\(input.avgMS.map { String(format: "%.1f ms", $0) } ?? "—") / \(input.latencySamples)")
+                line("EMA", input.estimatedMS.map { String(format: "%.1f ms", $0) } ?? "—")
+            }
+            nativeSection("OCUPAÇÃO FIFO / 0–100%") {
+                Text(TelemetrySparkline.render(input.usageSeries.map { $0.usagePercent }, ceiling: 100)).font(.caption.monospaced())
+                line("Uso", "Tempo com pipeline ativo; inclui testes")
+            }
+            nativeSection("LATÊNCIA POR INTERVALO / ESCALA RELATIVA") {
+                Text(TelemetrySparkline.render(input.usageSeries.map(\.latencyMS))).font(.caption.monospaced())
+                line("Janela", "Até 30 pontos; intervalo mínimo 2 s; · sem amostra")
+                line("Pico", input.usageSeries.compactMap(\.latencyMS).max().map { String(format: "%.1f ms", $0) } ?? "—")
             }
         case .network:
             nativeSection("REDE / HTTP") {

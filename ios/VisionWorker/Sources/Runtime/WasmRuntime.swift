@@ -6,13 +6,21 @@ struct WasmStepResult: Codable, Sendable {
     let status: String
     let modules: [String]
     let durationMS: Double
+    let analysis: MetadataAnalysis?
 
-    init(engine: String, status: String, modules: [String] = [], durationMS: Double = 0) {
+    init(engine: String, status: String, modules: [String] = [], durationMS: Double = 0,
+         analysis: MetadataAnalysis? = nil) {
         self.engine = engine
         self.status = status
         self.modules = modules
         self.durationMS = durationMS
+        self.analysis = analysis
     }
+}
+
+struct WasmExecutionFailure: Error {
+    let cause: any Error
+    let result: WasmStepResult
 }
 
 protocol WasmRuntime: Sendable {
@@ -39,43 +47,71 @@ struct MetadataWasmRuntime: WasmRuntime {
     let bundledModule: URL?
     let localWaitModule: URL
     let bundledWaitModule: URL?
+    let localAnalysisModule: URL
+    let bundledAnalysisModule: URL?
     static let maximumWaitMS: UInt32 = 10_000
 
     init(localModule: URL = URL.documentsDirectory.appending(path: "validate.wasm"),
          bundledModule: URL? = Bundle.main.url(forResource: "validate", withExtension: "wasm"),
          localWaitModule: URL = URL.documentsDirectory.appending(path: "wait.wasm"),
-         bundledWaitModule: URL? = Bundle.main.url(forResource: "wait", withExtension: "wasm")) {
+         bundledWaitModule: URL? = Bundle.main.url(forResource: "wait", withExtension: "wasm"),
+         localAnalysisModule: URL = URL.documentsDirectory.appending(path: "analyze.wasm"),
+         bundledAnalysisModule: URL? = Bundle.main.url(forResource: "analyze", withExtension: "wasm")) {
         self.localModule = localModule
         self.bundledModule = bundledModule
         self.localWaitModule = localWaitModule
         self.bundledWaitModule = bundledWaitModule
+        self.localAnalysisModule = localAnalysisModule
+        self.bundledAnalysisModule = bundledAnalysisModule
     }
 
     func processMetadata(_ metadata: ImageMetadata, waitMS: UInt32?) async throws -> WasmStepResult {
         let start = DispatchTime.now().uptimeNanoseconds
         var modules: [String] = []
-        try Task.checkCancellation()
-        if let waitMS { try executeWait(testDurationMS: waitMS); modules.append("wait.wasm") }
-        try Task.checkCancellation()
-
-        guard let url = moduleURL(local: localModule, bundled: bundledModule) else {
-            if waitMS == nil { modules.append("fallback") }
-            return WasmStepResult(engine: waitMS == nil ? "native" : "WasmKit",
-                                  status: waitMS == nil ? "fallback" : "waited", modules: modules,
-                                  durationMS: Self.elapsedMS(since: start))
+        var analysis: MetadataAnalysis?
+        var status = "fallback"
+        do {
+            try Task.checkCancellation()
+            if let waitMS {
+                modules.append("wait.wasm")
+                try executeWait(testDurationMS: waitMS)
+                status = "waited"
+            }
+            try Task.checkCancellation()
+            if let url = moduleURL(local: localAnalysisModule, bundled: bundledAnalysisModule) {
+                modules.append("analyze.wasm")
+                analysis = try MetadataAnalysisRunner.execute(url: url, image: metadata)
+                status = "analyzed"
+            }
+            try Task.checkCancellation()
+            if let url = moduleURL(local: localModule, bundled: bundledModule) {
+                modules.append("validate.wasm")
+                let module = try readModule(url)
+                let store = Store(engine: Engine())
+                store.resourceLimiter = MetadataLimits()
+                let instance = try module.instantiate(store: store)
+                guard let validate = instance.exports[function: "validate"],
+                      validate.type.parameters == [.i32, .i32], validate.type.results == [.i32],
+                      let width = UInt32(exactly: metadata.width), let height = UInt32(exactly: metadata.height)
+                else { throw WasmStepError.invalidModule }
+                guard try validate([.i32(width), .i32(height)]) == [.i32(1)] else { throw WasmStepError.rejected }
+                status = "validated"
+            }
+            if modules.isEmpty { modules.append("fallback") }
+            return WasmStepResult(engine: status == "fallback" ? "native" : "WasmKit", status: status,
+                                  modules: modules, durationMS: Self.elapsedMS(since: start), analysis: analysis)
+        } catch {
+            let status: String
+            switch error {
+            case WasmStepError.rejected: status = "rejected"
+            case WasmStepError.waitLimitExceeded: status = "wait_limit_exceeded"
+            case is CancellationError: status = "cancelled"
+            default: status = "invalid_module"
+            }
+            throw WasmExecutionFailure(cause: error, result: WasmStepResult(
+                engine: "WasmKit", status: status, modules: modules,
+                durationMS: Self.elapsedMS(since: start), analysis: analysis))
         }
-        modules.append("validate.wasm")
-        let module = try readModule(url)
-        let store = Store(engine: Engine())
-        store.resourceLimiter = MetadataLimits()
-        let instance = try module.instantiate(store: store)
-        guard let validate = instance.exports[function: "validate"],
-              validate.type.parameters == [.i32, .i32], validate.type.results == [.i32],
-              let width = UInt32(exactly: metadata.width), let height = UInt32(exactly: metadata.height)
-        else { throw WasmStepError.invalidModule }
-        guard try validate([.i32(width), .i32(height)]) == [.i32(1)] else { throw WasmStepError.rejected }
-        return WasmStepResult(engine: "WasmKit", status: "validated", modules: modules,
-                              durationMS: Self.elapsedMS(since: start))
     }
 
     private func executeWait(testDurationMS: UInt32) throws {

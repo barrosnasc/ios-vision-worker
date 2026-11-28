@@ -1,7 +1,8 @@
 # ios-vision-worker
 
 Na Fase 2, o app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
-pode validá-los com uma regra WebAssembly local. O worker mantém uma FIFO serial,
+analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
+validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
 
 Alvo de projeto: **iPhone 17, 512 GB, 8 GB de RAM, A19, no Brasil**. Deployment
@@ -24,7 +25,7 @@ ios/VisionWorker/
     Models/                       contrato de cache de 1 slot; vazio nesta fase
     UI/                           OLEDStatusView
   Tests/                          conservação, FIFO, ImageIO, EMA, orçamento e UI Wasm
-  Examples/                       exemplo Rust sem WASI para ui.wasm
+  Examples/                       módulos Rust sem WASI: analyze.wasm e ui.wasm
 scripts/validate.py               validação de sintaxe/configuração no Linux/macOS
 .github/workflows/build-ios-ipa.yml
 ```
@@ -35,11 +36,13 @@ scripts/validate.py               validação de sintaxe/configuração no Linux
    habilitado. Um push para `main` inicia o workflow; também é possível usar
    **Actions → Build unsigned iOS IPA → Run workflow**.
 2. O runner `macos-15` instala XcodeGen via Homebrew com cache dos downloads,
-   valida Swift/plist, gera o projeto, executa testes em um simulador iPhone e
+   compila/testa os exemplos Rust, inclui `analyze.wasm` no bundle, valida
+   Swift/plist, gera o projeto, executa testes em um simulador iPhone e
    compila `VisionWorker` em Release para `generic/platform=iOS` sem assinatura.
 3. Baixe o artefato **VisionWorker-unsigned** da execução concluída. Extraia o ZIP
    do artefato: dentro dele estará **VisionWorker-unsigned.ipa**, cujo conteúdo é
    `Payload/VisionWorker.app`. O IPA não é instalável diretamente sem assinatura.
+   O artefato **VisionWorker-Wasm** contém `analyze.wasm` e o novo `ui.wasm`.
 
 Nenhum certificado, provisioning profile, secret ou entitlement especial é
 necessário. O workflow não publica releases nem envia o app à App Store.
@@ -51,6 +54,8 @@ XcodeGen instalados, use Xcode 16+ (Swift 6) com acesso ao GitHub para resolver 
 
 ```bash
 brew install xcodegen
+scripts/build-wasm.sh build/wasm
+cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
 xcodegen generate --spec ios/VisionWorker/project.yml
 xcodebuild \
   -project ios/VisionWorker/VisionWorker.xcodeproj \
@@ -159,7 +164,7 @@ do campo exigido `available_memory_mb`; não representa RAM física total.
 `POST /pipelines/run` recebe **bytes crus de uma imagem**, sem multipart ou JSON,
 com `Content-Type: image/*` ou `application/octet-stream` e `Content-Length`.
 Responde HTTP 200 após concluir o job, com `job_id`, `image` (`width`, `height`,
-`format` como UTI, `frame_count`), `metrics` (`input_bytes`, `queue_wait_ms`,
+`format` como UTI, `frame_count`, `orientation`, `input_bytes`, `has_alpha`, `bit_depth`), `request`, `metrics` (`input_bytes`, `queue_wait_ms`,
 `metadata_ms`, `decode_ms`, `load_ms`, `infer_ms`, `execution_ms`, `total_ms`),
 `estimated_ms`, `confidence` e `wasm`. O relógio monotônico mede a leitura
 ImageIO em `decode_ms` (metadados, sem materializar o bitmap). Carga de modelo
@@ -176,7 +181,7 @@ curl --fail-with-body -H 'Content-Type: image/jpeg' -H 'X-Max-Budget-MS: 250' \
 ```
 
 A consulta retorna `estimated_ms`, `samples`, `confidence` e, após a primeira
-amostra, `stages` com a EMA de cada duração. A chave usa o pipeline `metadata`,
+amostra, `stages` com a EMA de cada duração. A chave usa o pipeline `metadata-analysis-v1` (isolado das medições anteriores),
 modelo nulo e três faixas de entrada (até 256 KiB, até 2 MiB e acima de 2 MiB).
 O run calcula essa faixa diretamente dos bytes recebidos. O histórico fica em
 `Application Support/duration-v1.json`. Sem histórico utilizável, a previsão
@@ -189,6 +194,117 @@ O teto opcional `WorkerMaxBudgetMS` no Info.plist e o orçamento do cliente
 de iniciar a execução, uma previsão acima do teto resulta em 503 com
 `budget_exceeded` e `Retry-After`. O orçamento compara previsões; a duração
 efetiva pode variar.
+
+### Análise real de metadados em Wasm
+
+A versão **0.2.0 (8)** inclui `analyze.wasm`, compilado do Rust sem dependências
+em `Examples/image-metadata.rs`. O pipeline executa **ImageIO → espera opcional →
+análise → validação opcional**, fora da main thread. O módulo calcula resolução
+orientada (EXIF 5–8 trocam os eixos), proporção reduzida, área em pixels/MP e
+flags determinísticas: `small_resolution` (<307.200 pixels), `large_resolution`
+(>40 MP), `multi_frame`, `oriented`, `mirrored`, `alpha` e `extreme_aspect`
+(um eixo maior que três vezes o outro). As flags auxiliam triagem; não recusam o job.
+A orientação vem do primeiro frame, com padrão 1 quando ausente; largura/altura
+originais continuam em `image`. Profundidade/alpha desconhecidos ficam ausentes.
+
+Este módulo analisa **metadados**, sem decodificar bitmap ou receber os bytes da
+imagem. `pixels_sampled: false` explicita o escopo: luminância, contraste e
+histograma de pixels não são medidos. Metadados completos de EXIF/GPS e o conteúdo
+da imagem não entram no histórico. `frame_count` descreve o contêiner; a análise
+de dimensões/orientação refere-se ao primeiro frame.
+
+A resposta preserva o contrato existente e acrescenta, por exemplo:
+
+```json
+{
+  "request": {"mode":"metadata","content_type":"image/jpeg","input_bytes":1024,"analysis_module":"analyze.wasm"},
+  "image": {"width":4000,"height":3000,"format":"public.jpeg","frame_count":1,"orientation":6,"input_bytes":1024,"has_alpha":false,"bit_depth":8},
+  "wasm": {"engine":"WasmKit","status":"analyzed","modules":["analyze.wasm"],"analysis":{"schema_version":1,"kind":"metadata","display_width":3000,"display_height":4000,"aspect_ratio":"3:4","pixel_count":12000000,"megapixels":12.0,"flags":["oriented"],"pixels_sampled":false}}
+}
+```
+
+Trecho ilustrativo do schema; tempos continuam sendo medidos por job. `request`
+registra o modo, Content-Type declarado (limitado a 128 caracteres), bytes e os
+parâmetros opcionais `wait_ms`/`max_budget_ms`. `analysis_module` identifica a etapa
+solicitada pelo pipeline; `wasm.modules` lista os módulos efetivamente tentados,
+na ordem. O estado final pode ser `analyzed`, `validated`, `waited` ou `fallback`.
+Falhas preservam os metadados/resultado já calculados no histórico consultável
+pelo UUID, inclusive quando a validação posterior retorna 422. Uma entrada que
+falha no ImageIO não declara módulos que não chegaram a ser executados.
+
+ABI de `analyze.wasm`, sem imports/WASI, com `memory` exportada:
+
+```text
+alloc(input_bytes: i32) -> i32
+analyze_metadata(input_ptr: i32, input_len: i32) -> i64
+# retorno: (output_ptr << 32) | output_len
+```
+
+Entrada JSON UTF-8 é o objeto `image` acima; saída é o objeto `analysis`.
+Limites: arquivo 256 KiB, memória 4 MiB, tabela 1024 elementos e entrada/saída
+4 KiB no runner. Ponteiros, exportações, JSON e schema são verificados. Cada job
+usa uma instância nova. Módulo local inválido/trap/schema incompatível falha com
+500; não é substituído silenciosamente. Somente a ausência permite seguir sem
+análise Wasm (metadados nativos e demais etapas continuam disponíveis).
+A ABI de `validate.wasm` permanece independente e compatível.
+
+Para compilar no Linux em **release**, com Rust 1.96.0 e o target instalado:
+
+```bash
+rustup toolchain install 1.96.0 --profile minimal --target wasm32-unknown-unknown
+rustup run 1.96.0 cargo build --locked --release --target wasm32-unknown-unknown \
+  --manifest-path ios/VisionWorker/Examples/Cargo.toml
+# O script também limita a memória, compila ui.wasm, executa testes e valida tamanhos:
+rustup run 1.96.0 bash scripts/build-wasm.sh build/wasm
+```
+
+O script gera `build/wasm/analyze.wasm` e `build/wasm/ui.wasm`, aplica
+`wasm-opt -Os` se disponível e `wasm-tools validate` quando instalado. Não há
+binários gerados no controle de versão. Testes locais da ABI real (sem SDK Apple):
+
+```bash
+python3 -m venv .venv-wasm
+.venv-wasm/bin/pip install wasmtime==51.0.0
+.venv-wasm/bin/python scripts/test-wasm.py build/wasm
+```
+
+O CI compila o módulo e o inclui no app automaticamente, antes do XcodeGen.
+Para substituir no iPhone sem recompilar o IPA, copie `analyze.wasm` para
+**Arquivos → No Meu iPhone → Vision Worker**. O próximo job procura Documents
+antes do bundle. Remover a cópia local restaura o módulo empacotado. Para atualizar
+o gráfico/painel Wasm, copie também o novo **`ui.wasm`** para essa pasta; uma
+cópia antiga personalizada continua válida e pode ignorar os novos painéis.
+Instale apenas módulos confiáveis: o runtime não preempta loops sem retorno.
+
+### Histórico, médias e gráficos
+
+`GET /health` acrescenta `avg_ms` (ou null), `latency_samples` e `usage_series`.
+Cada um dos últimos **64** acessos inclui UUID completo, pedido, metadados,
+análise, estado, resultado, módulos tentados e duração. `GET /pipelines/jobs`
+inclui o pedido dos jobs ativos/pendentes; `GET /pipelines/jobs/{id}` inclui
+`request` e, após terminar, `access`. A memória retém somente resumos; os bytes
+das imagens são liberados com os jobs. O histórico é da sessão, sem persistência.
+
+`avg_ms` é a média aritmética dos últimos **64 sucessos sem espera de teste**,
+medida em `total_ms` (fila + execução). Falhas, cancelamentos e `wait_ms` ficam
+fora da média e da EMA. A EMA continua persistente por perfil, alpha 0,2; a média
+é da sessão. `latency_samples` informa o tamanho atual da janela da média.
+
+A série guarda até **30 pontos**, amostrados quando há snapshot, com intervalo
+mínimo de **2 s**. Cada ponto contém `elapsed_s`, `usage_percent`, `latency_ms`
+(opcional), `available_memory_mb` e `queue_depth`. Uso é a fração do intervalo
+com pipeline ativo, **ocupação FIFO**, incluindo testes de espera. Não é uso de
+CPU/GPU. A latência por ponto é a média das até 64 conclusões elegíveis mais
+recentes daquele intervalo. Intervalos sem conclusões mantêm latência desconhecida.
+Consultas frequentes ao health não criam pontos adicionais; após uma pausa, o
+próximo ponto usa o intervalo real, sem fabricar amostras intermediárias.
+
+O painel **Dados** percorre individualmente os oito acessos recentes com pedido,
+metadados e análise. **Uso** mostra média/EMA e duas sparklines: ocupação em escala
+fixa 0–100% e latência relativa ao pico da janela, em ms. `·` significa ausência
+de amostra; pontos recentes ficam à direita. Os seis seletores ficam em duas
+linhas, e o conteúdo rola com Sleep/cancelamento sempre acessíveis. O fallback
+SwiftUI oferece os mesmos dados e gráficos, mesmo sem `ui.wasm`.
 
 ### Instalar uma regra Wasm
 
@@ -255,8 +371,9 @@ No Meu iPhone → Vision Worker**. O runtime procura a versão local primeiro.
 a soma das esperas ao valor pedido no cabeçalho e verifica o cancelamento em
 intervalos de até 10 ms durante o sono. Ao cancelar, a chamada termina com erro
 e interrompe o módulo. O `validate.wasm` continua usando sua própria ABI, sem
-imports de host. Sem regra de validação, um teste que termina a espera retorna
-`wasm.status: "waited"`. A espera entra no orçamento como tempo adicional e
+imports de host. Com análise instalada e sem regra de validação, o teste termina como
+`wasm.status: "analyzed"` e registra os dois módulos. Sem análise nem regra,
+termina como `"waited"`. A espera entra no orçamento como tempo adicional e
 os jobs de teste ficam fora da calibração da EMA.
 
 ```bash
@@ -287,7 +404,7 @@ O Wasm não controla brilho, Sleep, bloqueio automático, deslocamento de pixels
 fila ou ação de cancelamento. O botão nativo **Sleep / Acordar** permanece
 acessível mesmo com módulos antigos ou com o fallback ativo.
 
-Os botões **Resumo**, **Fila**, **Acessos** e **Rede** navegam pelos dados sem
+Os botões **Resumo**, **Fila**, **Acessos**, **Dados**, **Uso** e **Rede** navegam pelos dados sem
 reduzir o texto a uma única tela. Resumo mostra versão/build, endpoint, estado,
 memória, térmico, contadores, EMA/confiança e AWAKE/SLEEP. Fila mostra todos os
 jobs ativos/aguardando, posição, estado e espera real (congelada ao iniciar o
@@ -311,13 +428,15 @@ entrada a 16 KiB, saída a 8 KiB e valida o JSON. A entrada contém `state`,
 `port_configuration`, `thermal_state`, `available_memory_mb`, `queue_depth`,
 `active_job`, `jobs`, `completed_jobs`, `failed_jobs`, `estimated_ms`,
 `confidence`, `sleep_mode` (booleano), `app_version` (versão e build),
-`server_message`, `ui_page` (`overview`, `queue`, `accesses`, `network`),
-`access_page` (0 ou 1) e até oito `recent_accesses`. Os campos são aditivos:
+`server_message`, `ui_page` (`overview`, `queue`, `accesses`, `metadata`, `usage`, `network`),
+`access_page` (0 ou 1 em Acessos, 0–7 em Dados), `avg_ms`,
+`latency_samples`, `usage_series` (até 30 pontos) e até oito `recent_accesses`. Os campos são aditivos:
 módulos antigos podem ignorá-los, sem mudar a ABI nem o schema de saída.
+Cada acesso também inclui `request`, `image` e `analysis` quando disponíveis.
 O exemplo Rust mostra `SYSTEM / AWAKE` ou `SYSTEM / SLEEP`; com hosts
 antigos sem esse campo, preserva `SYSTEM / LIVE`. Cada acesso contém bytes, dimensões
 quando disponíveis, estado/resultado, duração e módulos (`validate.wasm`,
-`wait.wasm` ou `fallback`). `/health` inclui até 64 desses resumos; a UI recebe
+`wait.wasm`, `analyze.wasm` ou `fallback`). `/health` inclui até 64 desses resumos; a UI recebe
 os oito mais recentes. São metadados; bytes das imagens não são retidos.
 
 A saída aceita `title`, `subtitle`, `sections` (até quatro; cada seção tem

@@ -83,6 +83,39 @@ final class OLEDUIRendererTests: XCTestCase {
         XCTAssertNil(OLEDLayout.decode(try layout(rows: 8, sections: 5)))
     }
 
+    func testMetadataPagingAndTelemetryAreAdditiveAndBounded() throws {
+        let request = JobRequestSummary(contentType: "image/png", inputBytes: 69, mode: "metadata",
+                                        waitMS: 3, maxBudgetMS: 100, analysisModule: "analyze.wasm")
+        let image = ImageMetadata(width: 640, height: 480, format: "public.png", frameCount: 1,
+                                  orientation: 1, inputBytes: 69, hasAlpha: true, bitDepth: 8)
+        let analysis = MetadataAnalysis(schemaVersion: 1, kind: "metadata", displayWidth: 640,
+            displayHeight: 480, aspectRatio: "4:3", pixelCount: 307200, megapixels: 0.3072,
+            flags: ["alpha"], pixelsSampled: false)
+        let traces = (0..<64).map { index in
+            JobAccessTrace(jobID: UUID().uuidString, inputBytes: 69, width: 640, height: 480,
+                state: .completed, result: "analyzed", wasmModules: ["analyze.wasm"],
+                wasmStatus: "analyzed", durationMS: Double(index), request: request, image: image, analysis: analysis)
+        }
+        var state = snapshot(accesses: traces)
+        state.avgMS = 12.5
+        state.latencySamples = 64
+        state.usageSeries = (0..<30).map { UsagePoint(elapsedS: Double($0 * 2), usagePercent: 50,
+            latencyMS: $0.isMultiple(of: 2) ? 12.5 : nil, availableMemoryMB: 1000, queueDepth: 0) }
+        let input = OLEDUIInput(snapshot: state, ipv4: "192.0.2.10", port: 8085,
+                                listenerState: "ready", page: .metadata, accessPage: 99)
+        XCTAssertEqual(input.accessPage, 7)
+        XCTAssertEqual(input.recentAccesses.count, 8)
+        XCTAssertEqual(input.recentAccesses.last?.analysis?.pixelCount, 307200)
+        let data = try JSONEncoder().encode(input)
+        XCTAssertLessThanOrEqual(data.count, OLEDUIRenderer.maximumInputBytes)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["avg_ms"] as? Double, 12.5)
+        XCTAssertEqual((json["usage_series"] as? [[String: Any]])?.count, 30)
+        let latest = try XCTUnwrap((json["recent_accesses"] as? [[String: Any]])?.last)
+        XCTAssertEqual((latest["request"] as? [String: Any])?["wait_ms"] as? Int, 3)
+        XCTAssertEqual((latest["image"] as? [String: Any])?["frame_count"] as? Int, 1)
+    }
+
     func testWasmMemoryABIProducesSectionsAndCancelControl() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wasm")
         defer { try? FileManager.default.removeItem(at: file) }

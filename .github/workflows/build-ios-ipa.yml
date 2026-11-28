@@ -61,6 +61,14 @@ jobs:
           xcrun swiftc -frontend -parse $(find ios/VisionWorker -name '*.swift' -print | sort)
           plutil -lint ios/VisionWorker/Resources/Info.plist
 
+      - name: Build and test dependency-free Wasm examples
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.96.0 --profile minimal --target wasm32-unknown-unknown
+          rustup override set 1.96.0
+          scripts/build-wasm.sh "$GITHUB_WORKSPACE/build/wasm"
+          cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
+
       - name: Generate Xcode project
         run: xcodegen generate --spec ios/VisionWorker/project.yml
 
@@ -119,5 +127,15 @@ jobs:
         with:
           name: VisionWorker-unsigned
           path: build/VisionWorker-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Wasm modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionWorker-Wasm
+          path: |
+            build/wasm/analyze.wasm
+            build/wasm/ui.wasm
           if-no-files-found: error
           retention-days: 14

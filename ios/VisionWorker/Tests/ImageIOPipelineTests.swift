@@ -8,7 +8,7 @@ final class ImageIOPipelineTests: XCTestCase {
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX2kAAAAASUVORK5CYII="
         ))
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let pipeline = ImageIOPipeline(wasm: MetadataWasmRuntime(localModule: missing, bundledModule: nil))
+        let pipeline = ImageIOPipeline(wasm: MetadataWasmRuntime(localModule: missing, bundledModule: nil, localAnalysisModule: missing, bundledAnalysisModule: nil))
         let result = try await pipeline.execute(imageData: png)
         XCTAssertEqual(result.image.width, 1)
         XCTAssertEqual(result.image.height, 1)

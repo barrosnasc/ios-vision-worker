@@ -2,13 +2,15 @@ import Foundation
 @_spi(Fuzzing) import WasmKit
 
 enum OLEDPage: String, CaseIterable, Hashable, Sendable {
-    case overview, queue, accesses, network
+    case overview, queue, accesses, metadata, usage, network
 
     var title: String {
         switch self {
         case .overview: "Resumo"
         case .queue: "Fila"
         case .accesses: "Acessos"
+        case .metadata: "Dados"
+        case .usage: "Uso"
         case .network: "Rede"
         }
     }
@@ -26,8 +28,9 @@ struct OLEDUIInput: Codable, Sendable {
         let state: String
         let queueWaitMS: Double
         let queueOrder: Int
+        var request: JobRequestSummary? = nil
         enum CodingKeys: String, CodingKey {
-            case jobID = "job_id", state, queueWaitMS = "queue_wait_ms", queueOrder = "queue_order"
+            case jobID = "job_id", state, request, queueWaitMS = "queue_wait_ms", queueOrder = "queue_order"
         }
     }
 
@@ -41,8 +44,11 @@ struct OLEDUIInput: Codable, Sendable {
         let wasmModules: [String]
         let wasmStatus: String?
         let durationMS: Double
+        let request: JobRequestSummary?
+        let image: ImageMetadata?
+        let analysis: MetadataAnalysis?
         enum CodingKeys: String, CodingKey {
-            case jobID = "job_id", inputBytes = "input_bytes", width, height, state, result
+            case jobID = "job_id", inputBytes = "input_bytes", width, height, state, result, request, image, analysis
             case wasmModules = "wasm_modules", wasmStatus = "wasm_status", durationMS = "duration_ms"
         }
 
@@ -50,6 +56,7 @@ struct OLEDUIInput: Codable, Sendable {
             jobID = trace.jobID; inputBytes = trace.inputBytes; width = trace.width; height = trace.height
             state = trace.state.rawValue; result = trace.result; wasmModules = trace.wasmModules
             wasmStatus = trace.wasmStatus; durationMS = trace.durationMS
+            request = trace.request; image = trace.image; analysis = trace.analysis
         }
     }
 
@@ -75,8 +82,12 @@ struct OLEDUIInput: Codable, Sendable {
     let serverMessage: String
     let uiPage: String
     let accessPage: Int
+    let avgMS: Double?
+    let latencySamples: Int
+    let usageSeries: [UsagePoint]
 
     enum CodingKeys: String, CodingKey {
+        case avgMS = "avg_ms", latencySamples = "latency_samples", usageSeries = "usage_series"
         case state, ipv4, port, jobs, confidence, endpoint, interface, recentAccesses = "recent_accesses"
         case thermalState = "thermal_state", availableMemoryMB = "available_memory_mb"
         case queueDepth = "queue_depth", activeJob = "active_job", completedJobs = "completed_jobs"
@@ -100,12 +111,15 @@ struct OLEDUIInput: Codable, Sendable {
         activeJob = active.map { ActiveJob(jobID: String($0.jobID.uuidString.prefix(8)), state: $0.state.rawValue) }
         jobs = snapshot.jobs.prefix(3).map {
             Job(jobID: String($0.jobID.uuidString.prefix(8)), state: $0.state.rawValue,
-                queueWaitMS: $0.queueWaitMS, queueOrder: $0.queueOrder)
+                queueWaitMS: $0.queueWaitMS, queueOrder: $0.queueOrder, request: $0.request)
         }
         completedJobs = snapshot.completedJobs
         failedJobs = snapshot.failedJobs
         estimatedMS = snapshot.estimatedMS
         confidence = snapshot.confidence
+        avgMS = snapshot.avgMS
+        latencySamples = snapshot.latencySamples
+        usageSeries = Array(snapshot.usageSeries.suffix(30))
         self.listenerState = listenerState
         endpoint = "\(ipv4):\(port)"
         interface = "IPv4 local (Wi-Fi/Ethernet)"
@@ -115,7 +129,7 @@ struct OLEDUIInput: Codable, Sendable {
         self.appVersion = appVersion
         self.serverMessage = serverMessage
         uiPage = page.rawValue
-        self.accessPage = min(max(0, accessPage), max(0, (min(snapshot.recentAccesses.count, 8) - 1) / 4))
+        self.accessPage = min(max(0, accessPage), max(0, (min(snapshot.recentAccesses.count, 8) - 1) / (page == .metadata ? 1 : 4)))
         recentAccesses = snapshot.recentAccesses.suffix(8).map(Access.init)
     }
 

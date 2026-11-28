@@ -12,259 +12,14 @@ extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
 
+#[path = "json-support.rs"]
+mod support;
+use support::{quote, Json};
+
 #[cfg(target_arch = "wasm32")]
-mod memory {
-    use core::{
-        alloc::{GlobalAlloc, Layout},
-        ptr,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-
-    struct Bump;
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    extern "C" {
-        static __heap_base: u8;
-    }
-
-    // OLEDUIRenderer creates a fresh instance per snapshot. Nothing survives a render.
-    // Never hand out a pointer beyond the actual exported memory; OOM traps to fallback.
-    unsafe impl GlobalAlloc for Bump {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let base = ptr::addr_of!(__heap_base) as usize;
-            let mut current = NEXT.load(Ordering::Relaxed);
-            loop {
-                let Some(address) = base
-                    .checked_add(current)
-                    .and_then(|p| p.checked_add(layout.align() - 1))
-                    .map(|p| p & !(layout.align() - 1))
-                else {
-                    return ptr::null_mut();
-                };
-                let Some(end) = address.checked_add(layout.size()) else {
-                    return ptr::null_mut();
-                };
-                if end > core::arch::wasm32::memory_size(0) * 65536 {
-                    return ptr::null_mut();
-                }
-                match NEXT.compare_exchange_weak(
-                    current,
-                    end - base,
-                    Ordering::SeqCst,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => return address as *mut u8,
-                    Err(observed) => current = observed,
-                }
-            }
-        }
-        unsafe fn dealloc(&self, _pointer: *mut u8, _layout: Layout) {}
-    }
-
-    #[global_allocator]
-    static ALLOCATOR: Bump = Bump;
-
-    #[panic_handler]
-    fn panic(_info: &core::panic::PanicInfo) -> ! {
-        core::arch::wasm32::unreachable()
-    }
-
-    /// Host ABI: alloc(i32) -> i32. Input JSON is at most 16 KiB.
-    #[no_mangle]
-    pub extern "C" fn alloc(size: i32) -> i32 {
-        if !(1..=16384).contains(&size) {
-            return 0;
-        }
-        let layout = Layout::from_size_align(size as usize, 8).unwrap();
-        unsafe { ALLOCATOR.alloc(layout) as i32 }
-    }
-
-    /// UTF-8 JSON output, packed as (out_ptr << 32) | out_len. No host imports.
-    #[no_mangle]
-    pub extern "C" fn render_ui(input_ptr: i32, input_len: i32) -> i64 {
-        if input_ptr <= 0 || !(1..=16384).contains(&input_len) {
-            return 0;
-        }
-        let start = input_ptr as usize;
-        let capacity = core::arch::wasm32::memory_size(0) * 65536;
-        if start > capacity || input_len as usize > capacity - start {
-            return 0;
-        }
-        let bytes = unsafe { core::slice::from_raw_parts(start as *const u8, input_len as usize) };
-        let Ok(json) = core::str::from_utf8(bytes) else {
-            return 0;
-        };
-        let output = super::render_layout(json);
-        if output.len() > 8192 {
-            return 0;
-        }
-        let packed = ((output.as_ptr() as u32 as u64) << 32) | output.len() as u64;
-        core::mem::forget(output);
-        packed as i64
-    }
-}
-
-// Small, zero-copy reader for host-produced JSON. Field lookup stays at the object's
-// own depth, honors escaped quotes, and never mistakes an audit field for telemetry.
-#[derive(Clone, Copy)]
-struct Json<'a>(&'a str);
-
-fn token(input: &str, depth: usize) -> Option<(&str, &str)> {
-    if depth > 16 {
-        return None;
-    }
-    let text = input.trim_start();
-    let bytes = text.as_bytes();
-    let end = match *bytes.first()? {
-        b'"' => {
-            let mut i = 1;
-            loop {
-                match *bytes.get(i)? {
-                    b'\\' => {
-                        i += 2;
-                    }
-                    b'"' => break i + 1,
-                    _ => {
-                        i += 1;
-                    }
-                }
-            }
-        }
-        b'{' | b'[' => {
-            let close = if bytes[0] == b'{' { '}' } else { ']' };
-            let mut rest = &text[1..];
-            loop {
-                rest = rest.trim_start();
-                if rest.starts_with(close) {
-                    break text.len() - rest.len() + 1;
-                }
-                if rest.starts_with([',', ':']) {
-                    rest = &rest[1..];
-                    continue;
-                }
-                rest = token(rest, depth + 1)?.1;
-            }
-        }
-        _ => text
-            .find([',', '}', ']', ' ', '\n', '\r', '\t'])
-            .unwrap_or(text.len()),
-    };
-    if end == 0 {
-        return None;
-    }
-    Some((&text[..end], &text[end..]))
-}
-
-impl<'a> Json<'a> {
-    fn field(self, name: &str) -> Self {
-        let Some(mut rest) = self.0.trim().strip_prefix('{') else {
-            return Self("");
-        };
-        while let Some((key, tail)) = token(rest, 0) {
-            let Some(tail) = tail.trim_start().strip_prefix(':') else {
-                break;
-            };
-            let Some((value, tail)) = token(tail, 0) else {
-                break;
-            };
-            if key.strip_prefix('"').and_then(|s| s.strip_suffix('"')) == Some(name) {
-                return Self(value);
-            }
-            let Some(tail) = tail.trim_start().strip_prefix(',') else {
-                break;
-            };
-            rest = tail;
-        }
-        Self("")
-    }
-
-    fn items(self) -> impl Iterator<Item = Self> {
-        let mut rest = self.0.trim().strip_prefix('[').unwrap_or("");
-        core::iter::from_fn(move || {
-            if rest.trim_start().starts_with(']') {
-                return None;
-            }
-            let (value, tail) = token(rest, 0)?;
-            rest = tail.trim_start().strip_prefix(',').unwrap_or(tail);
-            Some(Self(value))
-        })
-    }
-
-    fn text(self) -> String {
-        let raw = self.0.trim();
-        if raw.is_empty() || raw == "null" {
-            return String::from("--");
-        }
-        let Some(quoted) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-            return raw.into();
-        };
-        let mut result = String::new();
-        let mut chars = quoted.chars();
-        while let Some(c) = chars.next() {
-            if c != '\\' {
-                result.push(c);
-                continue;
-            }
-            match chars.next() {
-                Some('"') => result.push('"'),
-                Some('\\') => result.push('\\'),
-                Some('/') => result.push('/'),
-                Some('n') => result.push('\n'),
-                Some('r') => result.push('\r'),
-                Some('t') => result.push('\t'),
-                Some('b') => result.push('\x08'),
-                Some('f') => result.push('\x0c'),
-                Some('u') => {
-                    let mut code = 0u32;
-                    for _ in 0..4 {
-                        code = code * 16 + chars.next().and_then(|c| c.to_digit(16)).unwrap_or(0);
-                    }
-                    if (0xD800..=0xDBFF).contains(&code) {
-                        if chars.next() != Some('\\') || chars.next() != Some('u') {
-                            return String::from("--");
-                        }
-                        let mut low = 0u32;
-                        for _ in 0..4 {
-                            low = low * 16 + chars.next().and_then(|c| c.to_digit(16)).unwrap_or(0);
-                        }
-                        if !(0xDC00..=0xDFFF).contains(&low) {
-                            return String::from("--");
-                        }
-                        code = 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00;
-                    }
-                    result.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
-                }
-                _ => return String::from("--"),
-            }
-        }
-        result
-    }
-
-    fn number(self, decimals: usize) -> String {
-        match self.0.trim().parse::<f64>() {
-            Ok(n) if n.is_finite() && n >= 0.0 => format!("{n:.decimals$}"),
-            _ => String::from("--"),
-        }
-    }
-}
-
-// Bound display text by Unicode scalars, then escape JSON (including control chars).
-// A shortened value is visibly marked; unknown/null values never look like real zeros.
-fn quote(text: &str) -> String {
-    let mut out = String::from("\"");
-    let shortened = text.chars().count() > 80;
-    for c in text.chars().take(if shortened { 79 } else { 80 }) {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if c.is_control() => out.push(' '),
-            c => out.push(c),
-        }
-    }
-    if shortened {
-        out.push('…');
-    }
-    out.push('"');
-    out
+#[no_mangle]
+pub extern "C" fn render_ui(input_ptr: i32, input_len: i32) -> i64 {
+    support::memory::invoke(input_ptr, input_len, render_layout)
 }
 
 fn row(label: &str, value: &str, tone: &str) -> String {
@@ -306,6 +61,51 @@ fn active_text(json: Json<'_>) -> String {
     }
 }
 
+fn sparkline(series: Json<'_>, field: &str, ceiling: Option<f64>) -> String {
+    let values: Vec<_> = series
+        .items()
+        .take(30)
+        .map(|point| {
+            point
+                .field(field)
+                .0
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+        })
+        .collect();
+    let scale = ceiling
+        .unwrap_or_else(|| values.iter().flatten().copied().fold(0.0, f64::max))
+        .max(0.001);
+    let levels: Vec<_> = "▁▂▃▄▅▆▇█".chars().collect();
+    values
+        .iter()
+        .map(|value| {
+            value
+                .map(|n| levels[((n / scale).min(1.0) * 7.0) as usize])
+                .unwrap_or('·')
+        })
+        .collect()
+}
+
+fn flags_text(flags: Json<'_>) -> String {
+    let flags: Vec<_> = flags
+        .items()
+        .map(|flag| match flag.text().as_str() {
+            "small_resolution" => String::from("small"),
+            "large_resolution" => String::from("large"),
+            "multi_frame" => String::from("multi-frame"),
+            "extreme_aspect" => String::from("extreme"),
+            value => String::from(value),
+        })
+        .collect();
+    if flags.is_empty() {
+        String::from("none")
+    } else {
+        flags.join("+")
+    }
+}
+
 fn render_layout(input: &str) -> String {
     let json = Json(input);
     let state = json.field("state").text();
@@ -336,6 +136,21 @@ fn render_layout(input: &str) -> String {
                     )
                 })
                 .collect();
+            for job in json.field("jobs").items().take(3) {
+                let request = job.field("request");
+                if !request.0.is_empty() && request.0 != "null" {
+                    rows.push(row(
+                        &format!("REQ #{}", job.field("queue_order").text()),
+                        &format!(
+                            "{} / {} B / wait {} ms",
+                            request.field("content_type").text(),
+                            request.field("input_bytes").text(),
+                            request.field("wait_ms").text()
+                        ),
+                        "muted",
+                    ));
+                }
+            }
             if rows.is_empty() {
                 rows.push(row("JOBS", "none", "muted"));
             }
@@ -351,6 +166,213 @@ fn render_layout(input: &str) -> String {
                         ],
                     ),
                     section("ORDER / ID | STATE / WAIT", &rows),
+                ],
+            )
+        }
+        "metadata" => {
+            let accesses: Vec<_> = json.field("recent_accesses").items().take(8).collect();
+            let page = json
+                .field("access_page")
+                .0
+                .parse::<usize>()
+                .unwrap_or(0)
+                .min(accesses.len().saturating_sub(1));
+            if let Some(access) = accesses.iter().rev().nth(page) {
+                let request = access.field("request");
+                let image = access.field("image");
+                let analysis = access.field("analysis");
+                let modules: Vec<_> = access
+                    .field("wasm_modules")
+                    .items()
+                    .map(Json::text)
+                    .collect();
+                layout(
+                    "VISION / DATA",
+                    &access.field("job_id").text(),
+                    &[
+                        section(
+                            "REQUEST",
+                            &[
+                                row(
+                                    "TYPE / BYTES",
+                                    &format!(
+                                        "{} / {} B",
+                                        request.field("content_type").text(),
+                                        access.field("input_bytes").text()
+                                    ),
+                                    "normal",
+                                ),
+                                row(
+                                    &format!(
+                                        "{} / {}",
+                                        request.field("mode").text(),
+                                        request.field("analysis_module").text()
+                                    ),
+                                    &format!(
+                                        "wait {} / budget {} ms",
+                                        request.field("wait_ms").text(),
+                                        request.field("max_budget_ms").number(1)
+                                    ),
+                                    "muted",
+                                ),
+                            ],
+                        ),
+                        section(
+                            "IMAGE / METADATA",
+                            &[
+                                row(
+                                    "FORMAT / FRAMES",
+                                    &format!(
+                                        "{} / {}",
+                                        image.field("format").text(),
+                                        image.field("frame_count").text()
+                                    ),
+                                    "normal",
+                                ),
+                                row(
+                                    &format!(
+                                        "{}x{} / O{}",
+                                        access.field("width").text(),
+                                        access.field("height").text(),
+                                        image.field("orientation").text()
+                                    ),
+                                    &format!(
+                                        "depth {} / alpha {}",
+                                        image.field("bit_depth").text(),
+                                        image.field("has_alpha").text()
+                                    ),
+                                    "normal",
+                                ),
+                            ],
+                        ),
+                        section(
+                            "WASM / METADATA ONLY",
+                            &[
+                                row(
+                                    "DISPLAY / RATIO",
+                                    &format!(
+                                        "{}x{} / {}",
+                                        analysis.field("display_width").text(),
+                                        analysis.field("display_height").text(),
+                                        analysis.field("aspect_ratio").text()
+                                    ),
+                                    "normal",
+                                ),
+                                row(
+                                    "AREA",
+                                    &format!(
+                                        "{} MP / {} px",
+                                        analysis.field("megapixels").number(3),
+                                        analysis.field("pixel_count").text()
+                                    ),
+                                    "normal",
+                                ),
+                                row("FLAGS", &flags_text(analysis.field("flags")), "muted"),
+                            ],
+                        ),
+                        section(
+                            "EXECUTED",
+                            &[row(
+                                &format!(
+                                    "{} / {} ms",
+                                    access.field("state").text(),
+                                    access.field("duration_ms").number(1)
+                                ),
+                                &format!(
+                                    "{} / {}",
+                                    modules.join("+"),
+                                    access.field("result").text()
+                                ),
+                                "normal",
+                            )],
+                        ),
+                    ],
+                )
+            } else {
+                layout(
+                    "VISION / DATA",
+                    "NO ACCESSES",
+                    &[section(
+                        "HISTORY",
+                        &[row("DATA", "no requests yet", "muted")],
+                    )],
+                )
+            }
+        }
+        "usage" => {
+            let series = json.field("usage_series");
+            let points: Vec<_> = series.items().take(30).collect();
+            let peak = points
+                .iter()
+                .filter_map(|p| p.field("latency_ms").0.parse::<f64>().ok())
+                .filter(|n| n.is_finite())
+                .fold(None, |peak: Option<f64>, n| Some(peak.unwrap_or(n).max(n)));
+            layout(
+                "VISION / USAGE",
+                "FIFO / LATENCY",
+                &[
+                    section(
+                        "SUCCESS / NO TEST WAIT",
+                        &[
+                            row(
+                                "AVG",
+                                &format!("{} ms", json.field("avg_ms").number(1)),
+                                "normal",
+                            ),
+                            row(
+                                "SAMPLES / LAST 64",
+                                &json.field("latency_samples").text(),
+                                "muted",
+                            ),
+                            row(
+                                "EMA",
+                                &format!("{} ms", json.field("estimated_ms").number(1)),
+                                "normal",
+                            ),
+                        ],
+                    ),
+                    section(
+                        "FIFO OCCUPANCY / 0-100%",
+                        &[
+                            row(
+                                "USE",
+                                &sparkline(series, "usage_percent", Some(100.0)),
+                                "accent",
+                            ),
+                            row(
+                                "LATEST",
+                                &format!(
+                                    "{}%",
+                                    points
+                                        .last()
+                                        .map(|p| p.field("usage_percent").number(1))
+                                        .unwrap_or(String::from("--"))
+                                ),
+                                "muted",
+                            ),
+                        ],
+                    ),
+                    section(
+                        "LATENCY / RELATIVE SCALE",
+                        &[
+                            row("MS", &sparkline(series, "latency_ms", None), "accent"),
+                            row(
+                                "PEAK",
+                                &peak
+                                    .map(|n| format!("{n:.1} ms"))
+                                    .unwrap_or(String::from("--")),
+                                "normal",
+                            ),
+                        ],
+                    ),
+                    section(
+                        "WINDOW / NEWEST AT RIGHT",
+                        &[row(
+                            "30 POINTS / >=2s",
+                            "· = no sample; usage includes test waits",
+                            "muted",
+                        )],
+                    ),
                 ],
             )
         }
@@ -516,6 +538,38 @@ fn render_layout(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphs_keep_gaps_and_use_fixed_occupancy_scale() {
+        let series = Json(
+            r#"[{"usage_percent":0,"latency_ms":null},{"usage_percent":50,"latency_ms":5},{"usage_percent":100,"latency_ms":10}]"#,
+        );
+        assert_eq!(sparkline(series, "usage_percent", Some(100.0)), "▁▄█");
+        assert_eq!(sparkline(series, "latency_ms", None), "·▄█");
+        let output = render_layout(r#"{"ui_page":"usage","avg_ms":12.5,"latency_samples":3}"#);
+        assert!(output.contains("12.5 ms"));
+        assert_eq!(output.matches("\"label\"").count(), 8);
+    }
+
+    #[test]
+    fn metadata_panel_preserves_request_and_computed_data() {
+        let output = render_layout(
+            r#"{"ui_page":"metadata","recent_accesses":[{"job_id":"DATA0001","input_bytes":69,"width":640,"height":480,"image":{"format":"public.png","frame_count":2,"orientation":6,"has_alpha":true,"bit_depth":8},"request":{"content_type":"image/png","mode":"metadata","analysis_module":"analyze.wasm","wait_ms":5},"analysis":{"display_width":480,"display_height":640,"aspect_ratio":"3:4","pixel_count":307200,"megapixels":0.3072,"flags":["multi_frame","oriented"]},"state":"completed","result":"analyzed","duration_ms":12.3,"wasm_modules":["analyze.wasm"]}]}"#,
+        );
+        for value in [
+            "image/png",
+            "public.png",
+            "3:4",
+            "multi-frame+oriented",
+            "analyze.wasm",
+            "wait 5",
+            "307200 px",
+        ] {
+            assert!(output.contains(value));
+        }
+        assert_eq!(output.matches("\"label\"").count(), 8);
+        assert_eq!(output.matches("\"rows\"").count(), 4);
+    }
 
     #[test]
     fn sleep_status_is_optional_and_does_not_add_rows() {

@@ -5,7 +5,7 @@ struct EstimateKey: Hashable, Codable, Sendable {
     let modelID: String?
     let inputBucket: Int
 
-    init(inputBytes: Int, pipeline: String = "metadata", modelID: String? = nil) {
+    init(inputBytes: Int, pipeline: String = "metadata-analysis-v1", modelID: String? = nil) {
         self.pipeline = pipeline
         self.modelID = modelID
         inputBucket = inputBytes <= 262_144 ? 0 : (inputBytes <= 2_097_152 ? 1 : 2)

@@ -28,7 +28,8 @@ final class JobCancellationTests: XCTestCase {
             .write(to: module)
         let runtime = MetadataWasmRuntime(
             localModule: directory.appendingPathComponent("validate.wasm"), bundledModule: nil,
-            localWaitModule: module, bundledWaitModule: nil
+            localWaitModule: module, bundledWaitModule: nil,
+            localAnalysisModule: directory.appendingPathComponent("analyze.wasm"), bundledAnalysisModule: nil
         )
         let metadata = ImageMetadata(width: 1, height: 1, format: "test", frameCount: 1)
         let waited = try await runtime.processMetadata(metadata, waitMS: 1)
@@ -103,7 +104,8 @@ final class JobCancellationTests: XCTestCase {
             "AGFzbQEAAAABCgJgAX8Bf2ABfwACDwEDZW52B3dhaXRfbXMAAAMCAQEHCAEEd2FpdAABCgkBBwAgABAAGgs="
         )).write(to: waitModule)
         let runtime = MetadataWasmRuntime(localModule: directory.appendingPathComponent("missing.wasm"),
-                                          bundledModule: nil, localWaitModule: waitModule, bundledWaitModule: nil)
+                                          bundledModule: nil, localWaitModule: waitModule, bundledWaitModule: nil,
+                                          localAnalysisModule: directory.appendingPathComponent("analyze.wasm"), bundledAnalysisModule: nil)
         let pipeline = WaitingPipeline(runtime: runtime)
         let worker = WorkerService(pipeline: pipeline,
                                   estimator: DurationEstimator(file: directory.appendingPathComponent("ema.json"))) {

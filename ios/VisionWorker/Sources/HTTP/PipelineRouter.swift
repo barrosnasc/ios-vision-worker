@@ -46,7 +46,7 @@ enum PipelineRouter {
                 waitMS = ms
             }
             do {
-                return .json(try await worker.run(imageData: request.body, maxBudgetMS: budget, id: id, waitMS: waitMS))
+                return .json(try await worker.run(imageData: request.body, maxBudgetMS: budget, id: id, waitMS: waitMS, contentType: contentType))
             } catch JobControlError.duplicateID {
                 return .failure(409, code: "duplicate_job_id", message: "Já existe um job com esse ID.")
             } catch JobControlError.cancelled(let id) {
