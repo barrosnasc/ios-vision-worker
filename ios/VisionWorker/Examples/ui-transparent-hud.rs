@@ -41,7 +41,7 @@ fn section(title: &str, rows: &[String]) -> String {
 
 fn layout(title: &str, subtitle: &str, sections: &[String]) -> String {
     format!(
-        "{{\"hud_version\":2,\"title\":{},\"subtitle\":{},\"show_cancel_button\":true,\"sections\":[{}]}}",
+        "{{\"hud_version\":2,\"typography\":{{\"title\":{{\"text_style\":\"large_title\",\"design\":\"monospaced\",\"weight\":\"light\",\"tracking\":0}},\"page_title\":{{\"text_style\":\"caption\",\"design\":\"default\",\"weight\":\"regular\",\"tracking\":3}}}},\"title\":{},\"subtitle\":{},\"show_cancel_button\":true,\"sections\":[{}]}}",
         quote(title),
         quote(subtitle),
         sections.join(",")
@@ -322,6 +322,17 @@ mod tests {
     fn network_identifies_app_source_and_hash() {
         let out=render_layout(r#"{"ui_page":"network","app_version":"0.3.0 (10)","hud_source":"Documents/ui.wasm","hud_hash":"0123456789abcdef9999"}"#);
         for text in ["0.3.0 (10)","Documents/ui.wasm","0123456789abcdef","Wasm HUD 2"] { assert!(out.contains(text)); }
+    }
+    #[test]
+    fn wasm_declares_classic_title_typography_on_all_pages() {
+        for page in ["overview", "queue", "accesses", "metadata", "usage", "network"] {
+            let out = render_layout(&format!(r#"{{"ui_page":"{page}"}}"#));
+            let typography = Json(&out).field("typography");
+            assert_eq!(typography.field("title").field("text_style").text(), "large_title");
+            assert_eq!(typography.field("title").field("design").text(), "monospaced");
+            assert_eq!(typography.field("title").field("weight").text(), "light");
+            assert_eq!(typography.field("page_title").field("tracking").text(), "3");
+        }
     }
     #[test]
     fn text_is_bounded_escaped_and_unicode_safe() {

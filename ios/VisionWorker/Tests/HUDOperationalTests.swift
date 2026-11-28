@@ -67,6 +67,25 @@ final class HUDOperationalTests: XCTestCase {
             XCTAssertLessThanOrEqual(layout.sections?.reduce(0) { $0 + $1.rows.count } ?? 0, 8)
         }
     }
+    func testTypographyComesFromLayoutAndRejectsInvalidStyles() throws {
+        let classic = try XCTUnwrap(OLEDLayout.decode(Data(#"{"title":"Resumo","typography":{"title":{"text_style":"large_title","design":"monospaced","weight":"light"},"page_title":{"text_style":"caption","tracking":3}}}"#.utf8)))
+        XCTAssertEqual(classic.typography?.title?.textStyle, .largeTitle)
+        XCTAssertEqual(classic.typography?.title?.design, .monospaced)
+        XCTAssertEqual(classic.typography?.title?.weight, .light)
+        XCTAssertEqual(classic.typography?.pageTitle?.tracking, 3)
+        let alternative = try XCTUnwrap(OLEDLayout.decode(Data(#"{"title":"Resumo","typography":{"title":{"text_style":"title2","design":"serif","weight":"bold","tracking":1}}}"#.utf8)))
+        XCTAssertEqual(alternative.typography?.title?.design, .serif)
+        XCTAssertEqual(alternative.typography?.title?.weight, .bold)
+        XCTAssertNotEqual(alternative.typography?.title, classic.typography?.title)
+        let legacy = try XCTUnwrap(OLEDLayout.decode(Data(#"{"title":"Resumo"}"#.utf8)))
+        XCTAssertNil(legacy.typography)
+        for invalid in [
+            #"{"title":"Resumo","typography":{"title":{"text_style":"unknown"}}}"#,
+            #"{"title":"Resumo","typography":{"title":{"tracking":99}}}"#,
+            #"{"title":"Resumo","typography":{"section_title":{"design":"unsupported"}}}"#
+        ] { XCTAssertNil(OLEDLayout.decode(Data(invalid.utf8))) }
+    }
+
     func testDiagnosticsDistinguishMissingAndInvalidWasm() async throws {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".wasm")
         defer { try? FileManager.default.removeItem(at: file) }

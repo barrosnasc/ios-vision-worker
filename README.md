@@ -4,7 +4,7 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão 0.3.0 (11) acrescenta inferência Core ML sob demanda para SigLIP, DINO,
+A versão 0.3.0 (12) acrescenta inferência Core ML sob demanda para SigLIP, DINO,
 CCIP e Danbooru; os pesos são instalados separadamente em Documents/models/.
 
 Alvo de projeto: **iPhone 17, 512 GB, 8 GB de RAM, A19, no Brasil**. Deployment
@@ -470,6 +470,23 @@ antigos sem esse campo, preserva `SYSTEM / LIVE`. Cada acesso contém bytes, dim
 quando disponíveis, estado/resultado, duração e módulos (`validate.wasm`,
 `wait.wasm`, `analyze.wasm` ou `fallback`). `/health` inclui até 64 desses resumos; a UI recebe
 os oito mais recentes. São metadados; bytes das imagens não são retidos.
+
+A partir do build **0.3.0 (12)**, a tipografia dos títulos é declarada pelo
+`ui.wasm` no campo opcional `typography`. O SwiftUI aplica os estilos recebidos;
+para mudar a fonte depois desta atualização basta substituir o módulo Wasm:
+
+```json
+{"typography":{"title":{"text_style":"large_title","design":"monospaced","weight":"light","tracking":0},"page_title":{"text_style":"caption","design":"default","weight":"regular","tracking":3}}}
+```
+
+`title` controla o título operacional fixo; `page_title` o nome do painel e
+`section_title` os cabeçalhos das seções. Campos ausentes mantêm o estilo nativo.
+Estilos semânticos preservam Dynamic Type; desenhos aceitos são `default`,
+`monospaced`, `rounded`, `serif`, pesos `light`, `regular`, `medium`, `semibold`,
+`bold` e tracking finito entre -1 e 6 pt. Tipografia inválida aciona o fallback.
+O módulo fornecido restaura o título monoespaçado leve e o espaçamento do título
+pequeno. O build 10 não lê estes campos; esta atualização do IPA é necessária
+uma vez para passar a controlar a fonte pelo Wasm.
 
 A saída aceita `title`, `subtitle`, `sections` (até quatro; cada seção tem
 `title` e `rows`) ou `rows` simples, com máximo total de oito linhas, e

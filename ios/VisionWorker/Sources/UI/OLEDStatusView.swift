@@ -48,11 +48,21 @@ struct OLEDStatusView: View {
 
     private var contentShift: CGSize { appState.isSleepMode ? shifts[shiftIndex] : .zero }
 
+    private var titleStyle: OLEDFontSpec {
+        appState.oledLayout?.typography?.title ?? OLEDFontSpec(textStyle: .title2, weight: .semibold)
+    }
+    private var pageTitleStyle: OLEDFontSpec {
+        appState.oledLayout?.typography?.pageTitle ?? OLEDFontSpec(textStyle: .footnote, weight: .medium)
+    }
+    private var sectionTitleStyle: OLEDFontSpec {
+        appState.oledLayout?.typography?.sectionTitle ?? OLEDFontSpec(textStyle: .subheadline, weight: .medium)
+    }
+
     private var operationalHeader: some View {
         VStack(alignment: .leading, spacing: 5) {
             if let input = appState.oledInput {
                 Text(HUDPresentation.availability(input))
-                    .font(.largeTitle.monospaced().weight(.light))
+                    .font(titleStyle.font).tracking(CGFloat(titleStyle.tracking))
                     .foregroundStyle(input.state == "conserving" || input.listenerState == "failed" ? Color(white: 0.94) : Color(white: 0.85))
                 if let active = input.activeJob {
                     Text(active.state == "cancelling" ? "Cancelamento solicitado · aguardando saída" :
@@ -62,7 +72,7 @@ struct OLEDStatusView: View {
                 Text("Slot: \(input.activeModel?.uppercased() ?? "vazio") · Fila: \(input.queueDepth) aguardando")
                     .font(.callout).monospacedDigit()
                 if input.hudReason.isEmpty == false { Text("HUD nativo · \(input.hudReason)").font(.footnote).foregroundStyle(Color(white: 0.62)) }
-            } else { Text("INICIANDO").font(.largeTitle.monospaced().weight(.light)) }
+            } else { Text("INICIANDO").font(titleStyle.font).tracking(CGFloat(titleStyle.tracking)) }
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 5)
@@ -120,10 +130,10 @@ struct OLEDStatusView: View {
     private func customLayout(_ layout: OLEDLayout) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             // Page numbers and IDs are not the primary operational headline.
-            if let title = layout.title { Text(title).font(.caption).tracking(3).foregroundStyle(Color(white: 0.62)) }
+            if let title = layout.title { Text(title).font(pageTitleStyle.font).tracking(CGFloat(pageTitleStyle.tracking)).foregroundStyle(Color(white: 0.62)) }
             ForEach(Array((layout.sections ?? [OLEDSection(title: "", rows: layout.rows)]).enumerated()), id: \.offset) { _, section in
                 VStack(alignment: .leading, spacing: 9) {
-                    if !section.title.isEmpty { Text(section.title).font(.subheadline.weight(.medium)).foregroundStyle(Color(white: 0.66)) }
+                    if !section.title.isEmpty { Text(section.title).font(sectionTitleStyle.font).tracking(CGFloat(sectionTitleStyle.tracking)).foregroundStyle(Color(white: 0.66)) }
                     ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
                         line(row).foregroundStyle(toneColor(row.tone))
                     }
@@ -180,5 +190,37 @@ private struct HUDButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle()).opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.4)
+    }
+}
+
+private extension OLEDFontSpec {
+    var font: Font {
+        let style: Font.TextStyle = switch textStyle {
+        case .largeTitle: .largeTitle
+        case .title: .title
+        case .title2: .title2
+        case .title3: .title3
+        case .headline: .headline
+        case .subheadline: .subheadline
+        case .body: .body
+        case .callout: .callout
+        case .footnote: .footnote
+        case .caption: .caption
+        case .caption2: .caption2
+        }
+        let fontDesign: Font.Design = switch design {
+        case .standard: .default
+        case .monospaced: .monospaced
+        case .rounded: .rounded
+        case .serif: .serif
+        }
+        let fontWeight: Font.Weight = switch weight {
+        case .light: .light
+        case .regular: .regular
+        case .medium: .medium
+        case .semibold: .semibold
+        case .bold: .bold
+        }
+        return .system(style, design: fontDesign).weight(fontWeight)
     }
 }

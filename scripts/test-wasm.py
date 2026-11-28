@@ -71,6 +71,8 @@ class WasmContracts(unittest.TestCase):
                 for index in [-1, 0, 1, 7, 999]:
                     with self.subTest(page=page, index=index, empty=not base):
                         result = invoke('ui', 'render_ui', {**base, 'ui_page': page, 'access_page': index})
+                        self.assertEqual(result['typography']['title']['design'], 'monospaced')
+                        self.assertEqual(result['typography']['title']['weight'], 'light')
                         sections = result['sections']
                         rows = [row for section in sections for row in section['rows']]
                         self.assertLessEqual(len(sections), 4)

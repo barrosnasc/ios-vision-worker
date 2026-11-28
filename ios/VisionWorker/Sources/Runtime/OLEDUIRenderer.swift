@@ -186,6 +186,41 @@ struct OLEDUIInput: Codable, Sendable {
 
 enum OLEDRowTone: String, Codable, Sendable { case normal, accent, warning, muted }
 
+/// Semantic fonts preserve Dynamic Type. The Wasm layout owns the selection;
+/// the host validates and maps it to platform fonts without arbitrary font sizes.
+struct OLEDFontSpec: Codable, Sendable, Equatable {
+    enum TextStyle: String, Codable, Sendable {
+        case largeTitle = "large_title", title, title2, title3, headline, subheadline, body, callout, footnote, caption, caption2
+    }
+    enum Design: String, Codable, Sendable { case standard = "default", monospaced, rounded, serif }
+    enum Weight: String, Codable, Sendable { case light, regular, medium, semibold, bold }
+    let textStyle: TextStyle
+    let design: Design
+    let weight: Weight
+    let tracking: Double
+
+    enum CodingKeys: String, CodingKey { case textStyle = "text_style", design, weight, tracking }
+    init(textStyle: TextStyle, design: Design = .standard, weight: Weight = .regular, tracking: Double = 0) {
+        self.textStyle = textStyle; self.design = design; self.weight = weight; self.tracking = tracking
+    }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        textStyle = try values.decodeIfPresent(TextStyle.self, forKey: .textStyle) ?? .body
+        design = try values.decodeIfPresent(Design.self, forKey: .design) ?? .standard
+        weight = try values.decodeIfPresent(Weight.self, forKey: .weight) ?? .regular
+        tracking = try values.decodeIfPresent(Double.self, forKey: .tracking) ?? 0
+    }
+    var isValid: Bool { tracking.isFinite && (-1...6).contains(tracking) }
+}
+
+struct OLEDTypography: Codable, Sendable {
+    var title: OLEDFontSpec? = nil
+    var pageTitle: OLEDFontSpec? = nil
+    var sectionTitle: OLEDFontSpec? = nil
+    enum CodingKeys: String, CodingKey { case title, pageTitle = "page_title", sectionTitle = "section_title" }
+    var isValid: Bool { [title, pageTitle, sectionTitle].compactMap { $0 }.allSatisfy(\.isValid) }
+}
+
 struct OLEDRow: Codable, Sendable {
     let label: String
     let value: String
@@ -194,17 +229,19 @@ struct OLEDRow: Codable, Sendable {
 
 struct OLEDLayout: Codable, Sendable {
     var hudVersion: Int? = nil
+    var typography: OLEDTypography? = nil
     let title: String?
     let subtitle: String?
     let rows: [OLEDRow]
     let sections: [OLEDSection]?
     let showCancelButton: Bool
 
-    enum CodingKeys: String, CodingKey { case title, subtitle, rows, sections; case hudVersion = "hud_version"; case showCancelButton = "show_cancel_button" }
+    enum CodingKeys: String, CodingKey { case title, subtitle, rows, sections, typography; case hudVersion = "hud_version"; case showCancelButton = "show_cancel_button" }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         hudVersion = try container.decodeIfPresent(Int.self, forKey: .hudVersion)
+        typography = try container.decodeIfPresent(OLEDTypography.self, forKey: .typography)
         title = try container.decodeIfPresent(String.self, forKey: .title)
         subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
         rows = try container.decodeIfPresent([OLEDRow].self, forKey: .rows) ?? []
@@ -219,6 +256,7 @@ struct OLEDLayout: Codable, Sendable {
     static func decode(_ data: Data) -> OLEDLayout? {
         guard data.count <= OLEDUIRenderer.maximumOutputBytes,
               let layout = try? JSONDecoder().decode(OLEDLayout.self, from: data),
+              layout.typography?.isValid ?? true,
               layout.rows.count + (layout.sections?.reduce(0) { $0 + $1.rows.count } ?? 0) <= OLEDUIRenderer.maximumRows,
               (layout.sections?.count ?? 0) <= OLEDUIRenderer.maximumSections,
               (layout.title?.count ?? 0) <= OLEDUIRenderer.maximumTextLength,
