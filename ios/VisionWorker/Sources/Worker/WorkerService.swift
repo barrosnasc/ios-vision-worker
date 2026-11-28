@@ -21,10 +21,14 @@ struct WorkerSnapshot: Codable, Sendable {
     var cancelledJobs: Int = 0
     var rejectedJobs: Int = 0
     var estimateProfile: String? = nil
+    var supportedSteps: [String] = []
+    var thumbnailsGenerated: Int = 0
 
     // O contrato HTTP exige active_model e estimated_ms mesmo quando nulos.
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(supportedSteps, forKey: .supportedSteps)
+        try container.encode(thumbnailsGenerated, forKey: .thumbnailsGenerated)
         try container.encode(modelObservation, forKey: .modelObservation)
         try container.encode(cancelledJobs, forKey: .cancelledJobs)
         try container.encode(rejectedJobs, forKey: .rejectedJobs)
@@ -56,6 +60,7 @@ struct JobMetrics: Codable, Sendable {
     let inferMS: Double
     let executionMS: Double
     let totalMS: Double
+    var thumbnailMS: Double = 0
 }
 
 struct JobRequestSummary: Codable, Sendable {
@@ -68,9 +73,12 @@ struct JobRequestSummary: Codable, Sendable {
     let analysisModule: String
     var models: [String] = []
     var steps: [String] = []
+    var thumbMaxSize: Int? = nil
+    var thumbQuality: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case contentType = "content_type", inputBytes = "input_bytes", mode, models, steps
+        case thumbMaxSize = "thumb_max_size", thumbQuality = "thumb_quality"
         case waitMS = "wait_ms", maxBudgetMS = "max_budget_ms", analysisModule = "analysis_module"
     }
 }
@@ -87,6 +95,8 @@ struct JobResponse: Codable, Sendable {
     var tags: [ImageTag]? = nil
     var ratings: [ImageRating]? = nil
     var executedModels: [String] = []
+    var thumbnail: ThumbnailResult? = nil
+    var timings: [String: Double] = [:]
 }
 
 struct WorkerRejection: Error, Sendable {
@@ -135,9 +145,12 @@ struct JobAccessTrace: Codable, Sendable {
     var inferMS: Double? = nil
     var cacheEvents: [SlotAccess]? = nil
     var profile: String? = nil
+    var thumbnailMS: Double? = nil
+    var thumbnailBytes: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case queueWaitMS = "queue_wait_ms", decodeMS = "decode_ms", loadMS = "load_ms", inferMS = "infer_ms"
+        case thumbnailMS = "thumbnail_ms", thumbnailBytes = "thumbnail_bytes"
         case cacheEvents = "cache_events", profile
         case jobID = "job_id", inputBytes = "input_bytes", width, height, state, result, request, image, analysis
         case wasmModules = "wasm_modules", wasmStatus = "wasm_status", durationMS = "duration_ms", executedModels = "executed_models"
@@ -181,6 +194,7 @@ actor WorkerService {
     private var acceptingGeneration: UInt64 = 0
     private var completedJobs = 0
     private var failedJobs = 0
+    private var thumbnailsGenerated = 0
     private var cancelledJobs = 0
     private var rejectedJobs = 0
     private var lastEstimateProfile: String?
@@ -234,6 +248,7 @@ actor WorkerService {
 
     func snapshot() async -> WorkerSnapshot {
         // Não fazer await entre a amostragem e a leitura dos campos mutáveis.
+        let supportedSteps = await pipeline.supportedSteps()
         var observation = await cache.observation
         let sample = refreshState()
         if machine.state == .conserving { Task { await cache.releaseActiveModel() } }
@@ -248,7 +263,7 @@ actor WorkerService {
             confidence: lastEstimate?.confidence, jobs: jobs, recentAccesses: recentAccesses,
             avgMS: telemetry.avgMS, latencySamples: telemetry.latencySamples, usageSeries: telemetry.points,
             modelObservation: observation, cancelledJobs: cancelledJobs, rejectedJobs: rejectedJobs,
-            estimateProfile: lastEstimateProfile
+            estimateProfile: lastEstimateProfile, supportedSteps: supportedSteps, thumbnailsGenerated: thumbnailsGenerated
         )
     }
 
@@ -259,8 +274,9 @@ actor WorkerService {
     func releaseModels() async { await cache.releaseActiveModel() }
 
     private func estimateKey(inputBytes: Int, selection: PipelineSelection) -> EstimateKey {
-        selection.isEmpty ? EstimateKey(inputBytes: inputBytes) :
-            EstimateKey(inputBytes: inputBytes, pipeline: "coreml-v1", modelID: selection.profile)
+        let profile = selection.profile + (selection.includesThumbnail ? ":\(selection.thumbnailOptions.maxSize):\(selection.thumbnailOptions.quality)" : "")
+        return selection.isEmpty ? EstimateKey(inputBytes: inputBytes) :
+            EstimateKey(inputBytes: inputBytes, pipeline: selection.includesThumbnail ? "image-steps-v1" : "coreml-v1", modelID: profile)
     }
 
     func activeJobs() -> [JobObservation] {
@@ -299,7 +315,9 @@ actor WorkerService {
 
     private func finish(_ job: Job, state: JobState, result: Result<JobResponse, Error>, trace: JobAccessTrace? = nil) {
         switch state {
-        case .completed: completedJobs += 1
+        case .completed:
+            completedJobs += 1
+            if case .success(let response) = result, response.thumbnail != nil { thumbnailsGenerated += 1 }
         case .failed: failedJobs += 1
         case .cancelled: cancelledJobs += 1
         case .queued, .running, .cancelling: break
@@ -321,7 +339,7 @@ actor WorkerService {
                              wasmModules: [String]? = nil, wasmStatus: String? = nil,
                              durationMS: Double = 0, executedModels: [String] = [],
                              summary: InferenceSummary? = nil, metadataMS: Double? = nil,
-                             queueWaitMS: Double? = nil) -> JobAccessTrace {
+                             queueWaitMS: Double? = nil, thumbnailMS: Double? = nil, thumbnailBytes: Int? = nil) -> JobAccessTrace {
         JobAccessTrace(jobID: job.id.uuidString, inputBytes: job.data.count,
                        width: image?.width, height: image?.height, state: state,
                        result: result ?? state.rawValue, wasmModules: wasm?.modules ?? wasmModules ?? [],
@@ -329,14 +347,14 @@ actor WorkerService {
                        request: job.request, image: image, analysis: wasm?.analysis, executedModels: executedModels,
                        queueWaitMS: queueWaitMS, decodeMS: metadataMS.map { $0 + (summary?.decodeMS ?? 0) },
                        loadMS: summary?.loadMS, inferMS: summary?.inferMS, cacheEvents: summary?.cacheEvents,
-                       profile: job.selection.isEmpty ? "metadata" : job.selection.profile)
+                       profile: job.selection.isEmpty ? "metadata" : job.selection.profile, thumbnailMS: thumbnailMS, thumbnailBytes: thumbnailBytes)
     }
 
     private func failureAccessTrace(_ job: Job, error: Error, durationMS: Double, queueWaitMS: Double? = nil) -> JobAccessTrace {
         if let failure = error as? PipelineExecutionFailure {
             return accessTrace(job, state: .failed, result: (failure.cause as? InferenceError)?.code ?? (failure.cause as? WorkerRejection)?.code ?? failure.wasm.status,
                                image: failure.image, wasm: failure.wasm, durationMS: durationMS, executedModels: failure.executedModels,
-                               summary: failure.inferenceSummary, metadataMS: failure.metadataMS, queueWaitMS: queueWaitMS)
+                               summary: failure.inferenceSummary, metadataMS: failure.metadataMS, queueWaitMS: queueWaitMS, thumbnailMS: failure.thumbnailMS)
         }
         if let failure = error as? WasmExecutionFailure {
             return accessTrace(job, state: .failed, result: failure.result.status,
@@ -381,7 +399,9 @@ actor WorkerService {
                 waiting.append(Job(
                     id: id, waitMS: waitMS, selection: selection, request: JobRequestSummary(
                         contentType: String(contentType.prefix(128)), inputBytes: imageData.count,
-                        mode: selection.isEmpty ? "metadata" : "coreml", waitMS: waitMS, maxBudgetMS: maxBudgetMS, analysisModule: "analyze.wasm", models: selection.models, steps: selection.steps
+                        mode: selection.isEmpty ? "metadata" : (selection.models.isEmpty ? "stateless" : "coreml"), waitMS: waitMS, maxBudgetMS: maxBudgetMS, analysisModule: "analyze.wasm", models: selection.models, steps: selection.steps,
+                        thumbMaxSize: selection.includesThumbnail ? selection.thumbnailOptions.maxSize : nil,
+                        thumbQuality: selection.includesThumbnail ? selection.thumbnailOptions.quality : nil
                     ), key: key, budget: maxBudgetMS, data: imageData,
                     submittedAt: DispatchTime.now().uptimeNanoseconds, continuation: continuation
                 ))
@@ -447,7 +467,7 @@ actor WorkerService {
                 let executionMS = Self.milliseconds(end - start)
                 let totalMS = Self.milliseconds(end - job.submittedAt)
                 let times = StageTimes(decodeMS: output.metadataMS + (output.inference?.decodeMS ?? 0),
-                                       loadMS: output.inference?.loadMS ?? 0, inferMS: output.inference?.inferMS ?? 0, totalMS: totalMS)
+                                       loadMS: output.inference?.loadMS ?? 0, inferMS: output.inference?.inferMS ?? 0, totalMS: totalMS, thumbnailMS: output.thumbnailMS)
                 if job.waitMS == nil {
                     estimator.record(times, for: job.key)
                     telemetry.recordLatency(totalMS)
@@ -464,16 +484,19 @@ actor WorkerService {
                         queueWaitMS: Self.milliseconds(start - job.submittedAt),
                         metadataMS: output.metadataMS, decodeMS: times.decodeMS,
                         loadMS: times.loadMS, inferMS: times.inferMS, executionMS: executionMS,
-                        totalMS: totalMS
+                        totalMS: totalMS, thumbnailMS: output.thumbnailMS
                     ),
                     estimatedMS: estimate.estimatedMS + Double(job.waitMS ?? 0),
                     confidence: job.waitMS == nil ? estimate.confidence : "heuristic", wasm: output.wasm, request: job.request,
                     embeddings: output.inference?.embeddings ?? [:], tags: output.inference?.tags,
-                    ratings: output.inference?.ratings, executedModels: output.inference?.executedModels ?? []
+                    ratings: output.inference?.ratings, executedModels: output.inference?.executedModels ?? [],
+                    thumbnail: output.thumbnail, timings: ["thumbnail_ms": output.thumbnailMS, "decode_ms": times.decodeMS,
+                        "load_ms": times.loadMS, "infer_ms": times.inferMS]
                 )), trace: accessTrace(job, state: .completed, result: output.wasm.status,
                                       image: output.image, wasm: output.wasm, durationMS: totalMS,
                                       executedModels: output.inference?.executedModels ?? [], summary: output.inference?.summary ?? InferenceSummary(),
-                                      metadataMS: output.metadataMS, queueWaitMS: queueWaitMS))
+                                      metadataMS: output.metadataMS, queueWaitMS: queueWaitMS,
+                                      thumbnailMS: output.thumbnailMS, thumbnailBytes: output.thumbnail?.byteSize))
             } catch {
                 let cause = (error as? PipelineExecutionFailure)?.cause ?? (error as? WasmExecutionFailure)?.cause ?? error
                 finish(job, state: .failed, result: .failure(cause),

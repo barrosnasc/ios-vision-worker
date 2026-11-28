@@ -3,6 +3,13 @@ import CoreML
 
 protocol ImageInference: ModelCache {
     func run(imageData: Data, metadata: ImageMetadata, selection: PipelineSelection) async throws -> InferenceResult
+    func run(imageData: Data, metadata: ImageMetadata, selection: PipelineSelection, shared: RequestImage) async throws -> InferenceResult
+}
+
+extension ImageInference {
+    func run(imageData: Data, metadata: ImageMetadata, selection: PipelineSelection, shared: RequestImage) async throws -> InferenceResult {
+        try await run(imageData: imageData, metadata: metadata, selection: selection)
+    }
 }
 
 /// MLModel and its single cache slot are confined to this serial queue. Only
@@ -61,6 +68,10 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
         }
     }
     func run(imageData: Data, metadata: ImageMetadata, selection: PipelineSelection) async throws -> InferenceResult {
+        try await run(imageData: imageData, metadata: metadata, selection: selection,
+                      shared: RequestImage(data: imageData, metadata: metadata))
+    }
+    func run(imageData: Data, metadata: ImageMetadata, selection: PipelineSelection, shared: RequestImage) async throws -> InferenceResult {
         let cancellation = CancellationFlag()
         let expected = lock.withLock { generation }
         return try await withTaskCancellationHandler {
@@ -68,7 +79,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
             return try await withCheckedThrowingContinuation { continuation in
                 queue.async { [self] in
                     let result: Result<InferenceResult, Error> = autoreleasepool {
-                        do { return .success(try execute(imageData, metadata: metadata, selection: selection, cancellation: cancellation, generation: expected)) }
+                        do { return .success(try execute(imageData, metadata: metadata, selection: selection, cancellation: cancellation, generation: expected, shared: shared)) }
                         catch { clear(); return .failure(error) }
                     }
                     continuation.resume(with: result)
@@ -77,7 +88,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
         } onCancel: { cancellation.cancel() }
     }
     private func execute(_ data: Data, metadata: ImageMetadata, selection: PipelineSelection,
-                         cancellation: CancellationFlag, generation: UInt64) throws -> InferenceResult {
+                         cancellation: CancellationFlag, generation: UInt64, shared: RequestImage) throws -> InferenceResult {
         var result = InferenceResult()
         var measuredStage: (ExecutionPhase, UInt64)?
         func finishStage() {
@@ -140,7 +151,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     }
                     startStage(.preparing)
                     reportActivity(.preparing, model: role)
-                    let image = try ImagePreprocessor.decode(data, metadata: metadata, draftSize: role == "danbooru" ? descriptor.size : nil)
+                    let image = try ImagePreprocessor.decode(data, metadata: metadata, draftSize: role == "danbooru" ? descriptor.size : nil, shared: shared)
                     guard max(image.width, image.height) <= 6_324 else {
                         throw InferenceError(code: "image_too_large", message: "Lado da imagem decodificada excede orçamento de pré-processamento.")
                     }

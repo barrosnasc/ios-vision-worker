@@ -69,7 +69,7 @@ enum HUDPresentation {
                     group("Pedido / \(profile(access))", [row("Job", access.jobID), row("Resultado", "\(result(access.state)) · \(access.result)", access.state == "failed" ? .warning : .normal)]),
                     group("Execução", [row("Tentados", access.executedModels.joined(separator: "+").nonempty ?? "nenhum"), row("Cache", cache(access.cacheEvents))]),
                     group("Tempos medidos", [row("Total / fila", "\(time(access.durationMS)) / \(time(access.queueWaitMS))"), row("Preparo / carga / infer.", "\(time(access.decodeMS)) / \(time(access.loadMS)) / \(time(access.inferMS))")]),
-                    group("Imagem / análise", [row("\(access.image?.format ?? "—") · \(bytes(access.inputBytes))", "\(access.width.map(String.init) ?? "—") × \(access.height.map(String.init) ?? "—")"), row(access.analysis?.flags.joined(separator: "+").nonempty ?? "sem flags", access.wasmModules.joined(separator: "+").nonempty ?? "sem Wasm", .muted)])
+                    group("Imagem / análise", [row("\(access.image?.format ?? "—") · \(bytes(access.inputBytes))", "\(access.width.map(String.init) ?? "—") × \(access.height.map(String.init) ?? "—")"), row(access.thumbnailBytes == nil ? (access.analysis?.flags.joined(separator: "+").nonempty ?? "sem flags") : "Thumbnail JXL", access.thumbnailBytes.map { "\(bytes($0)) · \(time(access.thumbnailMS))" } ?? (access.wasmModules.joined(separator: "+").nonempty ?? "sem Wasm"), .muted)])
                 ]
             } else { sections = [group("Dados", [row("Histórico", "nenhuma requisição")])] }
         case "usage":
@@ -90,7 +90,7 @@ enum HUDPresentation {
             sections = [
                 group("Último resultado", [row(last.map(profile) ?? "sem requisições", last.map { "\(result($0.state)) · \(time($0.durationMS))" } ?? "—", last?.state == "failed" ? .warning : .accent), row("Cache", cache(last?.cacheEvents), .muted)]),
                 group("Recursos", [row("Térmico", input.thermalState, input.thermalState == "nominal" ? .normal : .warning), row("Disponível ao processo", String(format: "%.0f MiB", input.availableMemoryMB))]),
-                group("Sessão / admitidos", [row("Sucesso", success(input)), row("Falhas / cancelados", "\(input.failedJobs) / \(input.cancelledJobs)"), row("Recusas pré-fila", String(input.rejectedJobs), .muted)]),
+                group("Sessão / admitidos", [row("Sucesso", success(input)), row("Falhas / cancelados", "\(input.failedJobs) / \(input.cancelledJobs)"), row("Recusas / JXL gerados", "\(input.rejectedJobs) / \(input.thumbnailsGenerated)", .muted)]),
                 group("Estimativa / \(input.estimateProfile ?? "sem perfil")", [row(input.confidence ?? "sem amostras", time(input.estimatedMS))])
             ]
         }

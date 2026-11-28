@@ -8,24 +8,25 @@ enum PipelineRouter {
         case ("GET", "/pipelines/jobs"):
             return .json(await worker.activeJobs())
         case ("POST", "/pipelines/estimate"):
-            struct Input: Decodable { let input_bytes: Int; var models: [String]?; var steps: [String]? }
+            struct Input: Decodable {
+                let input_bytes: Int
+                var models: [String]?
+                var steps: [String]?
+                var thumb_max_size: Int?
+                var thumb_quality: Double?
+            }
             guard let input = try? JSONDecoder().decode(Input.self, from: request.body),
                   (1...HTTPRequestParser.maximumBodyBytes).contains(input.input_bytes) else {
                 return .failure(400, code: "invalid_input_bytes", message: "Informe input_bytes entre 1 e 12 MiB.")
             }
             do {
-                let selection = try PipelineSelection.parse(models: input.models?.joined(separator: ","), steps: input.steps?.joined(separator: ","))
+                var selection = try PipelineSelection.parse(models: input.models?.joined(separator: ","), steps: input.steps?.joined(separator: ","))
+                selection.thumbnailOptions = ThumbnailOptions(maxSize: input.thumb_max_size ?? 512, quality: input.thumb_quality ?? 0.82)
+                try selection.thumbnailOptions.validate()
                 return .json(await worker.estimate(inputBytes: input.input_bytes, selection: selection))
             } catch let error as InferenceError { return .failure(error.status, code: error.code, message: error.message) }
             catch { return .failure(400, code: "invalid_selection", message: "Seleção inválida.") }
         case ("POST", "/pipelines/run"):
-            let contentType = request.headers["content-type"]?.lowercased() ?? ""
-            guard contentType.hasPrefix("image/") || contentType == "application/octet-stream" else {
-                return .failure(415, code: "unsupported_media_type", message: "Envie bytes de imagem com Content-Type: image/*.")
-            }
-            guard !request.body.isEmpty else {
-                return .failure(400, code: "empty_image", message: "Envie uma imagem no corpo.")
-            }
             var budget: Double?
             if let header = request.headers["x-max-budget-ms"] {
                 guard let parsed = Double(header), parsed.isFinite, parsed >= 0 else {
@@ -50,8 +51,9 @@ enum PipelineRouter {
                 waitMS = ms
             }
             do {
-                let selection = try PipelineSelection.parse(models: request.query["models"], steps: request.query["steps"])
-                return .json(try await worker.run(imageData: request.body, maxBudgetMS: budget, id: id, waitMS: waitMS, contentType: contentType, selection: selection))
+                // JSON/base64 and multipart parsing stay off the network/main queues.
+                let input = try await Task.detached(priority: .utility) { try PipelineInput.parse(request) }.value
+                return .json(try await worker.run(imageData: input.data, maxBudgetMS: budget, id: id, waitMS: waitMS, contentType: input.contentType, selection: input.selection))
             } catch let error as InferenceError {
                 return .failure(error.status, code: error.code, message: error.message, retryAfter: error.status == 503 ? 2 : nil)
             } catch JobControlError.duplicateID {

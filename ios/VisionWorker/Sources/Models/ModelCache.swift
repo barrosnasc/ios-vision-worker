@@ -1,7 +1,7 @@
 import Foundation
 
 enum ExecutionPhase: String, Codable, Sendable {
-    case idle, metadata, analysis, validating, loading, preparing, inferring
+    case idle, metadata, analysis, validating, loading, preparing, inferring, thumbnail
     var title: String {
         switch self {
         case .idle: "Ocioso"
@@ -11,6 +11,7 @@ enum ExecutionPhase: String, Codable, Sendable {
         case .loading: "Carregando"
         case .preparing: "Preparando imagem"
         case .inferring: "Inferindo"
+        case .thumbnail: "Gerando JXL"
         }
     }
 }

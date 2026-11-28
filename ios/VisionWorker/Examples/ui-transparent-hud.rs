@@ -193,8 +193,12 @@ fn render_layout(input: &str) -> String {
                     section("Imagem / análise", &[
                         row(&format!("{} · {}", access.field("image").field("format").text(), compact_bytes(access.field("input_bytes"))),
                             &format!("{} × {}", access.field("width").text(), access.field("height").text()), "normal"),
-                        row(&flags_text(access.field("analysis").field("flags")),
-                            &format!("{} · {}", joined(access.field("wasm_modules")), request.field("content_type").text()), "muted"),
+                        if access.field("thumbnail_bytes").0.parse::<u64>().is_ok() {
+                            row("Thumbnail JXL", &format!("{} · {}", compact_bytes(access.field("thumbnail_bytes")), compact_time(access.field("thumbnail_ms"))), "muted")
+                        } else {
+                            row(&flags_text(access.field("analysis").field("flags")),
+                                &format!("{} · {}", joined(access.field("wasm_modules")), request.field("content_type").text()), "muted")
+                        },
                     ]),
                 ])
             } else { layout("Dados", "", &[section("Histórico", &[row("Acessos", "nenhuma requisição", "muted")])]) }
@@ -257,7 +261,7 @@ fn render_layout(input: &str) -> String {
                 section("Sessão / admitidos", &[
                     row("Sucesso", &success, "normal"),
                     row("Falhas / cancelados", &format!("{} / {}", json.field("failed_jobs").text(), json.field("cancelled_jobs").text()), "normal"),
-                    row("Recusas pré-fila", &json.field("rejected_jobs").text(), "muted"),
+                    row("Recusas / JXL gerados", &format!("{} / {}", json.field("rejected_jobs").text(), json.field("thumbnails_generated").0.parse::<u64>().unwrap_or(0)), "muted"),
                 ]),
                 section(&format!("Estimativa / {}", json.field("estimate_profile").text()), &[row(&json.field("confidence").text(), &compact_time(json.field("estimated_ms")), "normal")]),
             ])
@@ -312,6 +316,18 @@ mod tests {
         let out=render_layout(r#"{"completed_jobs":3,"failed_jobs":1,"cancelled_jobs":20,"rejected_jobs":40,"latest_access":{"profile":"ccip","state":"failed","result":"model_missing","duration_ms":5}}"#);
         assert!(out.contains("75% · 3/4 finalizados"));
         assert!(out.contains("1 / 20"));assert!(out.contains("40"));
+    }
+    #[test]
+    fn thumbnails_have_separate_counts_and_times_without_slot_events() {
+        let overview = render_layout(r#"{"thumbnails_generated":7,"rejected_jobs":2,"latest_access":{"profile":"thumbnail","cache_events":[]}}"#);
+        assert!(overview.contains("Recusas / JXL gerados"));
+        assert!(overview.contains("2 / 7"));
+        assert!(overview.contains("Cache"));
+        let details = render_layout(r#"{"ui_page":"metadata","recent_accesses":[{"profile":"dino+thumbnail","executed_models":["dino"],"cache_events":[{"model":"dino","disposition":"reused"}],"thumbnail_ms":9,"thumbnail_bytes":18420}]}"#);
+        assert!(details.contains("Thumbnail JXL"));
+        assert!(details.contains("9.0 ms"));
+        assert!(details.contains("dino: reutilizado"));
+        assert_eq!(details.matches("\"label\"").count(), 8);
     }
     #[test]
     fn graph_labels_have_real_window_profile_range_and_gaps() {

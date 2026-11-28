@@ -5,6 +5,9 @@ import Foundation
 struct PipelineSelection: Codable, Equatable, Sendable {
     let models: [String]
     let steps: [String]
+    var thumbnailOptions = ThumbnailOptions()
+    var includesThumbnail: Bool { steps.contains("thumbnail") }
+    var modelSelection: Self { Self(models: models, steps: steps.filter { $0 != "thumbnail" }) }
     static let metadata = PipelineSelection(models: [], steps: [])
     var isEmpty: Bool { steps.isEmpty }
     var profile: String { steps.sorted().joined(separator: "+") }
@@ -15,7 +18,7 @@ struct PipelineSelection: Codable, Equatable, Sendable {
         }
         func expand(_ token: String) throws -> [String] {
             switch token {
-            case "siglip", "dino", "ccip", "rating": return [token]
+            case "siglip", "dino", "ccip", "rating", "thumbnail": return [token]
             case "tags", "tagging": return ["tags"]
             case "tagger", "danbooru": return ["tags", "rating"]
             default: throw InferenceError(code: "unsupported_step", message: "Step não suportado: \(token).", status: 400)
@@ -26,15 +29,15 @@ struct PipelineSelection: Codable, Equatable, Sendable {
         let requested = try stepTokens.flatMap(expand)
         let selected = stepTokens.isEmpty ? allowed : requested
         func role(_ step: String) -> String { ["tags", "rating"].contains(step) ? "danbooru" : step }
-        if !modelTokens.isEmpty && requested.contains(where: { !allowed.map(role).contains(role($0)) }) {
+        if !modelTokens.isEmpty && requested.contains(where: { $0 != "thumbnail" && !allowed.map(role).contains(role($0)) }) {
             throw InferenceError(code: "inconsistent_selection", message: "steps requer um modelo ausente em models.", status: 400)
         }
-        let ordered = ["siglip", "dino", "ccip", "tags", "rating"].filter { selected.contains($0) }
+        let ordered = ["siglip", "dino", "ccip", "tags", "rating", "thumbnail"].filter { selected.contains($0) }
         if (models != nil || steps != nil) && ordered.isEmpty {
             throw InferenceError(code: "empty_selection", message: "Informe ao menos um modelo/step.", status: 400)
         }
         var roles: [String] = []
-        for step in ordered where !roles.contains(role(step)) { roles.append(role(step)) }
+        for step in ordered where step != "thumbnail" && !roles.contains(role(step)) { roles.append(role(step)) }
         return Self(models: roles, steps: ordered)
     }
 }

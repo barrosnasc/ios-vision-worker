@@ -12,17 +12,11 @@ struct RGBImage: Sendable {
 /// antialiased Lanczos-3. Each 8-bit pass uses Pillow's 22-bit coefficient rounding.
 /// Decoder differences (ImageIO/libjpeg) are checked separately by parity fixtures.
 enum ImagePreprocessor {
-    static func decode(_ data: Data, metadata: ImageMetadata, draftSize: Int?) throws -> RGBImage {
+    static func decode(_ data: Data, metadata: ImageMetadata, draftSize: Int?, shared: RequestImage? = nil) throws -> RGBImage {
         guard metadata.width > 0, metadata.height > 0, metadata.width <= 40_000_000 / metadata.height else {
             throw InferenceError(code: "image_too_large", message: "Inferência limitada a 40 megapixels.")
         }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw PipelineError.invalidImage }
-        var options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
-        if let target = draftSize, metadata.format == "public.jpeg" {
-            let ratio = min(metadata.width / target, metadata.height / target)
-            if let factor = [8, 4, 2].first(where: { $0 <= ratio }) { options[kCGImageSourceSubsampleFactor] = factor }
-        }
-        guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) else { throw PipelineError.invalidImage }
+        let image = try (shared ?? RequestImage(data: data, metadata: metadata)).decoded(draftSize: draftSize)
         let w = image.width, h = image.height
         guard w > 0, h > 0, w <= 40_000_000 / h, max(w, h) <= 6_324 else {
             throw InferenceError(code: "image_too_large", message: "Dimensões decodificadas excedem o orçamento de pré-processamento.")

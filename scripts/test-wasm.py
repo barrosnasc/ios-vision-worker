@@ -98,6 +98,23 @@ class WasmContracts(unittest.TestCase):
         self.assertEqual(rows['Ocupação'][-1], '█')
         self.assertIn('·', rows['Latência'])
 
+    def test_thumbnail_telemetry_keeps_slot_and_layout_bounds(self):
+        base = fixture()
+        base['thumbnails_generated'] = 7
+        base['active_model'] = 'dino'
+        base['recent_accesses'][-1].update(thumbnail_ms=9, thumbnail_bytes=18420,
+            profile='dino+thumbnail', executed_models=['dino'],
+            cache_events=[{'model': 'dino', 'disposition': 'reused'}])
+        overview = invoke('ui', 'render_ui', base)
+        rows = {row['label']: row['value'] for section in overview['sections'] for row in section['rows']}
+        self.assertTrue(rows['Recusas / JXL gerados'].endswith('/ 7'))
+        result = invoke('ui', 'render_ui', {**base, 'ui_page': 'metadata'})
+        rows = {row['label']: row['value'] for section in result['sections'] for row in section['rows']}
+        self.assertIn('9.0 ms', rows['Thumbnail JXL'])
+        self.assertEqual(rows['Cache'], 'dino: reutilizado')
+        self.assertEqual(len(rows), 8)
+        self.assertNotIn('data_base64', json.dumps(result))
+
     def test_unicode_and_escaped_request_text(self):
         base = fixture()
         base['recent_accesses'][-1]['request']['content_type'] = '"\\\ná🚀' * 30

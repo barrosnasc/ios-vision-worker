@@ -55,8 +55,11 @@ struct OLEDUIInput: Codable, Sendable {
         var inferMS: Double? = nil
         var cacheEvents: [SlotAccess]? = nil
         var profile: String? = nil
+        var thumbnailMS: Double? = nil
+        var thumbnailBytes: Int? = nil
         enum CodingKeys: String, CodingKey {
             case queueWaitMS = "queue_wait_ms", decodeMS = "decode_ms", loadMS = "load_ms", inferMS = "infer_ms"
+            case thumbnailMS = "thumbnail_ms", thumbnailBytes = "thumbnail_bytes"
             case cacheEvents = "cache_events", profile
             case jobID = "job_id", inputBytes = "input_bytes", width, height, state, result, request, image, analysis
             case wasmModules = "wasm_modules", wasmStatus = "wasm_status", durationMS = "duration_ms", executedModels = "executed_models"
@@ -69,6 +72,7 @@ struct OLEDUIInput: Codable, Sendable {
             request = trace.request; image = trace.image; analysis = trace.analysis; executedModels = trace.executedModels
             queueWaitMS = trace.queueWaitMS; decodeMS = trace.decodeMS; loadMS = trace.loadMS; inferMS = trace.inferMS
             cacheEvents = trace.cacheEvents; profile = trace.profile
+            thumbnailMS = trace.thumbnailMS; thumbnailBytes = trace.thumbnailBytes
         }
     }
 
@@ -100,6 +104,7 @@ struct OLEDUIInput: Codable, Sendable {
     let usageSeries: [UsagePoint]
 
     var modelObservation: ModelObservation = ModelObservation()
+    var thumbnailsGenerated: Int = 0
     var cancelledJobs: Int = 0
     var rejectedJobs: Int = 0
     var estimateProfile: String? = nil
@@ -109,6 +114,7 @@ struct OLEDUIInput: Codable, Sendable {
     var hudReason: String = ""
 
     enum CodingKeys: String, CodingKey {
+        case thumbnailsGenerated = "thumbnails_generated"
         case modelObservation = "model_observation", cancelledJobs = "cancelled_jobs", rejectedJobs = "rejected_jobs"
         case estimateProfile = "estimate_profile", latestAccess = "latest_access"
         case hudSource = "hud_source", hudHash = "hud_hash", hudReason = "hud_reason"
@@ -128,6 +134,7 @@ struct OLEDUIInput: Codable, Sendable {
     init(snapshot: WorkerSnapshot, ipv4: String, port: UInt16, listenerState: String, sleepMode: Bool = false,
          appVersion: String = "—", serverMessage: String = "—", page: OLEDPage = .overview, accessPage: Int = 0,
          accessWindow: [JobAccessTrace]? = nil, diagnostics: HUDDiagnostics = HUDDiagnostics()) {
+        thumbnailsGenerated = snapshot.thumbnailsGenerated
         modelObservation = snapshot.modelObservation
         cancelledJobs = snapshot.cancelledJobs; rejectedJobs = snapshot.rejectedJobs
         estimateProfile = snapshot.estimateProfile

@@ -17,15 +17,17 @@ struct StageTimes: Codable, Sendable {
     let loadMS: Double
     let inferMS: Double
     let totalMS: Double
+    var thumbnailMS: Double? = nil
 
     func incorporating(_ sample: Self) -> Self {
         func ema(_ old: Double, _ new: Double) -> Double { old * 0.8 + new * 0.2 }
         return Self(decodeMS: ema(decodeMS, sample.decodeMS), loadMS: ema(loadMS, sample.loadMS),
-                    inferMS: ema(inferMS, sample.inferMS), totalMS: ema(totalMS, sample.totalMS))
+                    inferMS: ema(inferMS, sample.inferMS), totalMS: ema(totalMS, sample.totalMS),
+                    thumbnailMS: sample.thumbnailMS.map { ema(thumbnailMS ?? 0, $0) })
     }
 
     var valid: Bool {
-        [decodeMS, loadMS, inferMS, totalMS].allSatisfy { $0.isFinite && $0 >= 0 }
+        [decodeMS, loadMS, inferMS, totalMS, thumbnailMS ?? 0].allSatisfy { $0.isFinite && $0 >= 0 }
     }
 }
 
