@@ -39,7 +39,7 @@ final class PipelineInputTests: XCTestCase {
     }
     func testInvalidOptionsAndAmbiguousPayloadsAreRejected() throws {
         for query in [["thumb_max_size": "0"], ["thumb_max_size": "4097"], ["thumb_max_size": "2.5"],
-                      ["thumb_quality": "nan"], ["thumb_quality": "0.09"], ["thumb_quality": "1.01"]] {
+                      ["thumb_quality": "nan"], ["thumb_quality": "-0.01"], ["thumb_quality": "1.01"]] {
             XCTAssertThrowsError(try PipelineInput.parse(HTTPRequest(method: "POST", path: "/pipelines/run",
                 headers: ["content-type": "image/png"], body: Data([1]), query: query)))
         }

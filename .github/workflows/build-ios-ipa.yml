@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -69,6 +69,11 @@ jobs:
           scripts/build-wasm.sh "$GITHUB_WORKSPACE/build/wasm"
           cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
           cp build/wasm/ui.wasm ios/VisionWorker/Resources/ui.wasm
+
+      - name: Ensure CMake for bundled static libjxl
+        run: |
+          if ! command -v cmake >/dev/null; then brew install cmake; fi
+          cmake --version
 
       - name: Build and test static Rust JXL encoder for iPhone and simulator
         run: scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl"

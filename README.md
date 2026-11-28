@@ -4,8 +4,9 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão **0.3.2 (14)** inclui um encoder JXL Rust embutido para o step stateless
-`thumbnail`, permitindo gerar miniaturas mesmo sem escrita JXL no ImageIO. O
+A versão **0.3.3 (15)** usa libjxl estático via Rust para miniaturas JXL
+**VarDCT lossy**, com `effort=3` e qualidade perceptual configurável, mesmo sem
+escrita JXL no ImageIO. O
 pipeline mantém inferência Core ML sob demanda para SigLIP, DINO, CCIP e Danbooru;
 os pesos são instalados separadamente em Documents/models/.
 A versão e o build ficam em `MARKETING_VERSION` e `CURRENT_PROJECT_VERSION`
@@ -215,13 +216,22 @@ curl --fail-with-body -H 'Content-Type: application/json' \
 O payload JSON de execução usa, por exemplo,
 `{"image_base64":"...","steps":["thumbnail"],"thumb_max_size":512,"thumb_quality":0.82}`.
 `thumb_max_size` é inteiro, padrão 512, limitado a 1–4096 pixels para limitar
-alocações; `thumb_quality` é finito entre 0.1 e 1.0, padrão 0.82. No encoder
-nativo é passado a `kCGImageDestinationLossyCompressionQuality`. O fallback
-[zune-jpegxl 0.5.2](https://docs.rs/zune-jpegxl/0.5.2/zune_jpegxl/) é **lossless**:
-aceita/valida esse mesmo parâmetro, mas preserva os pixels em todas as qualidades;
-não usa quantização nem promete reduzir bytes ao diminuir `thumb_quality`.
-O esforço de compressão é fixo em 32 e a execução é single-threaded. O maior
-lado é limitado ao tamanho original: imagens pequenas não sofrem upscale. EXIF é aplicado aos pixels.
+alocações; `thumb_quality` é finito entre **0.0 e 1.0**, padrão 0.82.
+O encoder principal é [libjxl 0.13.0](https://github.com/libjxl/libjxl/tree/v0.13.0),
+ligado estaticamente via Rust: usa **VarDCT lossy**, `effort=3`, sem parallel runner.
+A distância vem de `JxlEncoderDistanceFromQuality(100 * thumb_quality)`, como no
+[encoder JXL do libvips](https://github.com/libvips/libvips/blob/master/libvips/foreign/jxlsave.c).
+Para `Q=100*q >= 30`, `distance=0.1 + (100-Q)*0.09`; abaixo disso,
+`distance=(53/3000)*Q² - (23/20)*Q + 25`. Exemplos: **0.8 → 1.9**,
+0.82 → 1.72, 0.9 → 1.0. Somente **q >= 0.99** solicita lossless Modular
+explícito, `distance=0`, perfil original e pixels exatos. Reduzir qualidade agora
+aplica quantização perceptual; não simula lossy reduzindo cores antes de lossless.
+O alvo de 18–35 KB para 360×360 depende do conteúdo; não é um limite de bytes
+nem garantia de ausência de diferenças visuais. A latência deve ser medida no
+iPhone em `thumbnail_ms`, incluindo decode/resize/sRGB/base64; ~100 ms é uma
+meta a verificar no aparelho, não um benchmark inferido do host.
+O maior lado é limitado ao tamanho original: imagens pequenas não sofrem upscale.
+EXIF é aplicado aos pixels.
 A miniatura é convertida para RGB/sRGB opaco de 8 bits (alpha sobre branco),
 sem metadados pessoais. O pré-processamento dos modelos permanece independente,
 preservando a leitura de amostras e o perfil Python existente.
@@ -243,12 +253,14 @@ a resolução solicitadas. Bitmaps existem somente durante o pedido.
 `thumbnail` após um teste real de encoding, assinatura e decode de um JXL 8×8
 no próprio dispositivo/runtime. A existência da [UTI public.jpeg-xl](https://developer.apple.com/documentation/uniformtypeidentifiers/uttypejpegxl)
 não garante escrita; [ImageIO informa seus destinos disponíveis](https://developer.apple.com/documentation/imageio/cgimagedestinationcopytypeidentifiers%28%29).
-A partir de 0.3.2 (14), a capability testa tanto o ImageIO quanto o encoder
-Rust ligado estaticamente. Usa ImageIO somente quando o probe de escrita funciona;
-sem suporte nativo ou se a finalização falhar, usa Rust automaticamente. A falta
-de encoder nativo **não retorna `jxl_encoder_unavailable`** quando o fallback
-está funcional. `501 jxl_encoder_unavailable` fica reservado à falha dos dois
-probes, e falhas reais de encoding retornam **422 `jxl_encoding_failed`**.
+Em 0.3.3 (15), a capability verifica o encoder Rust/libjxl com o mesmo caminho
+lossy usado nos pedidos. Ele é o encoder principal, inclusive se ImageIO oferecer
+escrita: isso mantém VarDCT/effort/distance consistentes entre dispositivos.
+O caminho nativo permanece opt-in interno para diagnóstico e ainda faz fallback
+Rust se a finalização falhar. A falta de encoder nativo **não retorna
+`jxl_encoder_unavailable`** quando Rust está funcional. `501 jxl_encoder_unavailable`
+indica probe sem encoder funcional; falhas reais de encoding retornam
+**422 `jxl_encoding_failed`**.
 Nunca substitui por JPEG/WebP. Imagem inválida retorna **422 `invalid_image`**;
 parâmetros inválidos retornam **400**. Falhas após inferência preservam o modelo
 ativo e os metadados/tempos dos passos já executados no histórico.
@@ -265,12 +277,15 @@ espera a saída síncrona do encoder inclusive após cancelamento.
 O CI executa `scripts/build-jxl.sh` antes de gerar o projeto. Esse script testa
 a crate e a ABI C no host e cria `build/jxl/VisionWorkerJXL.xcframework` estático para
 `aarch64-apple-ios` e simulador universal (`aarch64-apple-ios-sim` e
-`x86_64-apple-ios`). Não exige CMake, libjxl instalado, frameworks dinâmicos,
-extensões, assinatura adicional ou novos App IDs. Só zune-jpegxl/zune-core entram
-no app; jxl-oxide é um decoder independente usado apenas nos testes Rust.
-As licenças acompanham o bundle. Uma cópia vendorizada de zune-jpegxl fixa uma
-correção para imagens com um lado de 1 pixel, sem upscale ou padding;
-[PATCHES.md](ios/VisionWorker/JXLEncoder/PATCHES.md) registra origem, hash e alterações.
+`x86_64-apple-ios`). Requer CMake e o compilador C++ do host/Xcode; o CI instala
+CMake se necessário. `jpegxl-src=0.13.0` fornece fontes/build tooling apenas em
+build-time, fixados com checksum no Cargo.lock, incluindo Highway/Brotli/skcms.
+O app liga somente libjxl e dependências estáticas, o pequeno shim C++ próprio,
+o adapter Rust e o runtime C++ do sistema (`libc++`); não exige libjxl instalado,
+download de submódulos no build, frameworks dinâmicos, extensões, assinatura
+adicional ou novos App IDs. Nenhum wrapper Rust GPL entra no app. jxl-oxide é
+um decoder independente usado apenas nos testes Rust. As licenças acompanham o
+bundle; [BUILDING.md](ios/VisionWorker/JXLEncoder/BUILDING.md) descreve o build.
 
 HUD Swift e `ui.wasm` exibem contagem JXL no resumo e bytes/tempo no painel
 Dados, preservando badges e eventos do cache. O histórico não guarda base64 nem
@@ -280,10 +295,13 @@ falhas ficam fora dele e da EMA, como os demais steps.
 Os XCTest cobrem contrato raw/JSON/multipart, EXIF 1–8, resize, reutilização,
 slot real DINO/CCIP/tagger, telemetria, falha pós-inferência e capability.
 Os testes Swift forçam o encoder Rust sem suporte nativo, incluindo capability,
-HTTP 200, magic bytes, dimensões, qualidades 0.1/0.82/1.0, tamanho 1×1 e cache de
+HTTP 200, magic bytes, dimensões, qualidades 0.0/0.1/0.8/0.99/1.0, tamanho 1×1 e cache de
 DINO/CCIP/tagger, sem `XCTSkip` por ausência do encoder ImageIO. Os testes Rust
-fazem roundtrip lossless RGB/RGBA com jxl-oxide (inclusive 1×N/N×1), validam
-parâmetros/limites e o ciclo de alocação/free da ABI C. Valide também no iPhone
+fazem roundtrip RGB/RGBA com jxl-oxide (inclusive 1×N/N×1), verificam VarDCT no
+bitstream lossy, pixels exatos em lossless explícito, mapeamento de qualidade,
+parâmetros/limites e alocação/free da ABI C. A textura determinística 360×360 em
+Q80 deve decodificar, ficar abaixo de 35 KB e ser pelo menos 3× menor que lossless;
+o teste Rust mede PSNR e tempo do host, e o XCTest repete o caso com ImageIO. Valide também no iPhone
 real a integração com o decoder ImageIO e os modelos de produção.
 
 ### Checklist macOS/Xcode e iPhone real
@@ -295,7 +313,7 @@ como modelos de produção no telefone.
 
 ```bash
 set -euo pipefail
-brew install xcodegen python@3.11 jq
+brew install xcodegen cmake python@3.11 jq
 python3.11 -m venv .venv-coreml
 .venv-coreml/bin/python -m pip install coremltools==8.3.0 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.1.0
 .venv-coreml/bin/python tools/test_coreml_tools.py

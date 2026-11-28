@@ -12,7 +12,7 @@ int main(void) {
     vw_jxl_free(&out);
     assert(out.data == NULL && out.len == 0);
     vw_jxl_free(&out);
-    assert(vw_jxl_encode(rgb, sizeof(rgb), 1, 1, 3, 0.09f, &out) == 1);
+    assert(vw_jxl_encode(rgb, sizeof(rgb), 1, 1, 3, -0.01f, &out) == 1);
     assert(out.data == NULL && out.len == 0);
     puts("JXL C ABI: encode/signature/free/invalid quality OK");
     return 0;

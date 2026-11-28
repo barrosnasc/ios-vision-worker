@@ -16,8 +16,8 @@ options:
   developmentLanguage: pt-BR
 settings:
   base:
-    MARKETING_VERSION: "0.3.2"
-    CURRENT_PROJECT_VERSION: "14"
+    MARKETING_VERSION: "0.3.3"
+    CURRENT_PROJECT_VERSION: "15"
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     CODE_SIGNING_ALLOWED: "NO"
@@ -30,6 +30,7 @@ targets:
     dependencies:
       - framework: ../../build/jxl/VisionWorkerJXL.xcframework
         embed: false
+      - sdk: libc++.tbd
       - sdk: libiconv.tbd
       - sdk: libresolv.tbd
       - package: WasmKit

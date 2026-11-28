@@ -7,8 +7,8 @@ struct ThumbnailOptions: Codable, Equatable, Sendable {
     var quality: Double = 0.82
 
     func validate() throws {
-        guard (1...4096).contains(maxSize), quality.isFinite, (0.1...1).contains(quality) else {
-            throw InferenceError(code: "invalid_thumbnail_options", message: "thumb_max_size deve estar entre 1 e 4096; thumb_quality entre 0.1 e 1.0.", status: 400)
+        guard (1...4096).contains(maxSize), quality.isFinite, (0...1).contains(quality) else {
+            throw InferenceError(code: "invalid_thumbnail_options", message: "thumb_max_size deve estar entre 1 e 4096; thumb_quality entre 0.0 e 1.0.", status: 400)
         }
     }
 }
@@ -82,8 +82,8 @@ protocol ThumbnailRendering: Sendable {
     func render(_ image: RequestImage, options: ThumbnailOptions) async throws -> ThumbnailResult
 }
 
-/// Native ImageIO when its encode/decode probe passes; statically linked Rust
-/// lossless fallback otherwise. Neither backend touches Core ML or its cache.
+/// Statically linked libjxl is the default, guaranteeing VarDCT/effort/distance.
+/// Native ImageIO remains opt-in for diagnostics; neither backend touches ML.
 actor JXLThumbnailRenderer: ThumbnailRendering {
     private struct Encoders: Sendable {
         var native: Bool
@@ -95,7 +95,7 @@ actor JXLThumbnailRenderer: ThumbnailRendering {
     private let queue = DispatchQueue(label: "br.com.visionworker.thumbnail", qos: .utility)
     static let typeIdentifier = "public.jpeg-xl"
 
-    init(allowNative: Bool = true) { self.allowNative = allowNative }
+    init(allowNative: Bool = false) { self.allowNative = allowNative }
 
     private func checkedEncoders() async -> Encoders {
         if let encoders { return encoders }

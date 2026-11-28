@@ -55,7 +55,7 @@ final class ThumbnailTests: XCTestCase {
         }
         XCTAssertEqual(try PipelineSelection.parse(models: "dino", steps: "dino,thumbnail").models, ["dino"])
         XCTAssertEqual(try PipelineSelection.parse(models: "dino", steps: "thumbnail").models, [])
-        for options in [ThumbnailOptions(maxSize: 0), .init(maxSize: 4097), .init(quality: 0.09), .init(quality: 1.01), .init(quality: .nan)] {
+        for options in [ThumbnailOptions(maxSize: 0), .init(maxSize: 4097), .init(quality: -0.01), .init(quality: 1.01), .init(quality: .nan)] {
             XCTAssertThrowsError(try options.validate())
         }
         XCTAssertFalse(JXLThumbnailRenderer.hasJXLSignature(Data([0xff, 0xd8, 0xff])))
@@ -146,7 +146,7 @@ final class ThumbnailTests: XCTestCase {
             try ImagePreprocessor.decode(bytes, metadata: ImageMetadata(width: 17, height: 9, format: "public.tiff", frameCount: 1), draftSize: nil)
         }.value
         var selection = try PipelineSelection.parse(models: nil, steps: "thumbnail")
-        for quality in [0.1, 0.82, 1.0] {
+        for quality in [0.0, 0.1, 0.8, 0.99, 1.0] {
             selection.thumbnailOptions.quality = quality
             let output = try await pipeline.execute(imageData: bytes, waitMS: nil, selection: selection)
             let image = try decoded(XCTUnwrap(output.thumbnail))
@@ -156,12 +156,55 @@ final class ThumbnailTests: XCTestCase {
             let actual = try await Task.detached(priority: .utility) {
                 try ImagePreprocessor.decode(encoded, metadata: ImageMetadata(width: 17, height: 9, format: "public.jpeg-xl", frameCount: 1), draftSize: nil)
             }.value
-            XCTAssertEqual(actual.pixels, original.pixels, "Lossless RGB order/orientation at quality \(quality)")
+            if quality >= 0.99 {
+                XCTAssertEqual(actual.pixels, original.pixels, "Explicit lossless RGB order/orientation")
+            }
         }
         let tiny = try await pipeline.execute(imageData: fixture(width: 1, height: 1), waitMS: nil, selection: selection)
         let image = try decoded(XCTUnwrap(tiny.thumbnail))
         XCTAssertEqual(image.width, 1)
         XCTAssertEqual(image.height, 1)
+    }
+
+    func testQ80Textured360ThumbnailIsCompactAndDecodesWithImageIO() async throws {
+        // The same deterministic texture as the independent Rust decoder test.
+        var seed: UInt32 = 42
+        var pixels = [UInt8]()
+        pixels.reserveCapacity(360 * 360 * 3)
+        for y in 0..<360 {
+            for x in 0..<360 {
+                for c in 0..<3 {
+                    seed = seed &* 1664525 &+ 1013904223
+                    let grain = Int((seed >> 24) % 31) - 15
+                    let base = 50 + (x * (c + 1) + y * (3 - c)) / 4 % 156
+                    pixels.append(UInt8(clamping: base + grain))
+                }
+            }
+        }
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        let image = try XCTUnwrap(CGImage(width: 360, height: 360, bitsPerComponent: 8, bitsPerPixel: 24,
+            bytesPerRow: 360 * 3, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
+            decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let input = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(input as CFMutableData, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        // Default production renderer, so a future native preference cannot
+        // silently bypass the controlled distance/effort in the Rust encoder.
+        let pipeline = ImageIOPipeline(wasm: wasm())
+        var selection = try PipelineSelection.parse(models: nil, steps: "thumbnail")
+        selection.thumbnailOptions = ThumbnailOptions(maxSize: 360, quality: 0.8)
+        let output = try await pipeline.execute(imageData: input as Data, waitMS: nil, selection: selection)
+        let thumbnail = try XCTUnwrap(output.thumbnail)
+        let decodedImage = try decoded(thumbnail)
+        XCTAssertEqual(decodedImage.width, 360)
+        XCTAssertEqual(decodedImage.height, 360)
+        XCTAssertLessThan(thumbnail.byteSize, 35_000)
+        XCTAssertGreaterThan(output.thumbnailMS, 0)
+        selection.thumbnailOptions.quality = 1.0
+        let lossless = try await pipeline.execute(imageData: input as Data, waitMS: nil, selection: selection)
+        XCTAssertLessThan(thumbnail.byteSize * 3, try XCTUnwrap(lossless.thumbnail).byteSize)
     }
 
     func testNativeFinalizationFailureFallsBackToRustInsteadOfUnavailable() async throws {

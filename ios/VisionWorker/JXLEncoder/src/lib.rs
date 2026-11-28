@@ -1,7 +1,26 @@
-//! Stateless, single-threaded, lossless sRGB JPEG XL encoder for Swift.
-use std::{panic::catch_unwind, ptr, slice};
-use zune_core::{bit_depth::BitDepth, colorspace::ColorSpace, options::EncoderOptions};
-use zune_jpegxl::JxlSimpleEncoder;
+//! Stateless, single-threaded libjxl VarDCT/lossless sRGB encoder for Swift.
+use std::{ffi::c_void, panic::catch_unwind, ptr, slice};
+
+extern "C" {
+    fn vw_jxl_encoder_create(
+        pixels: *const u8,
+        len: usize,
+        width: u32,
+        height: u32,
+        channels: u32,
+        quality: f32,
+    ) -> *mut c_void;
+    fn vw_jxl_encoder_process(enc: *mut c_void, next: *mut *mut u8, available: *mut usize) -> i32;
+    fn vw_jxl_encoder_destroy(enc: *mut c_void);
+    #[cfg(test)]
+    fn vw_jxl_distance(quality: f32) -> f32;
+}
+struct Encoder(*mut c_void);
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        unsafe { vw_jxl_encoder_destroy(self.0) };
+    }
+}
 
 #[repr(C)]
 pub struct VWJXLBuffer {
@@ -22,7 +41,7 @@ fn expected_len(width: u32, height: u32, channels: u32, quality: f32) -> Option<
         || !(1..=4096).contains(&height)
         || ![3, 4].contains(&channels)
         || !quality.is_finite()
-        || !(0.1..=1.0).contains(&quality)
+        || !(0.0..=1.0).contains(&quality)
     {
         return None;
     }
@@ -41,21 +60,40 @@ fn encode(
     if expected_len(width, height, channels, quality) != Some(pixels.len()) {
         return Err(1);
     }
-    let color = if channels == 3 {
-        ColorSpace::RGB
-    } else {
-        ColorSpace::RGBA
-    };
-    // zune-jpegxl is lossless. quality is validated for HTTP compatibility; it
-    // never changes samples. Compression effort is fixed and bounded, not a
-    // substitute for a perceptual quality/distance scale.
-    let options = EncoderOptions::new(width as usize, height as usize, color, BitDepth::Eight)
-        .set_num_threads(1)
-        .set_effort(32);
-    let mut output = Vec::new();
-    JxlSimpleEncoder::new(pixels, options)
-        .encode(&mut output)
-        .map_err(|_| 2)?;
+    // Create/configure/copy input through libjxl's public C API. RAII destroys
+    // the encoder on every error/panic; Rust owns the growing output allocation.
+    let encoder = Encoder(unsafe {
+        vw_jxl_encoder_create(
+            pixels.as_ptr(),
+            pixels.len(),
+            width,
+            height,
+            channels,
+            quality,
+        )
+    });
+    if encoder.0.is_null() {
+        return Err(2);
+    }
+    let mut output = vec![0u8; 4096];
+    let mut written = 0;
+    loop {
+        let mut next = unsafe { output.as_mut_ptr().add(written) };
+        let mut available = output.len() - written;
+        let status = unsafe { vw_jxl_encoder_process(encoder.0, &mut next, &mut available) };
+        written = output.len() - available;
+        match status {
+            0 => {
+                output.truncate(written);
+                break;
+            }
+            // Bound output allocation even if a codec regression never finishes.
+            2 if output.len() < pixels.len() * 2 + 65536 => {
+                output.resize((output.len() * 2).min(pixels.len() * 2 + 65536), 0);
+            }
+            _ => return Err(2),
+        }
+    }
     if !output.starts_with(&[0xff, 0x0a]) {
         return Err(2);
     }
@@ -123,7 +161,7 @@ mod tests {
     use jxl_oxide::JxlImage;
 
     #[test]
-    fn rgb_rgba_quality_endpoints_roundtrip_losslessly_with_dimensions() {
+    fn rgb_rgba_quality_endpoints_roundtrip_with_dimensions() {
         for (width, height) in [
             (1, 1),
             (1, 17),
@@ -137,7 +175,7 @@ mod tests {
                 let pixels: Vec<u8> = (0..width * height * channels)
                     .map(|i| (i * 37 % 256) as u8)
                     .collect();
-                for quality in [0.1, 0.82, 1.0] {
+                for quality in [0.0, 0.8, 0.99, 1.0] {
                     let bytes = encode(&pixels, width, height, channels, quality).unwrap();
                     assert!(bytes.starts_with(&[0xff, 0x0a]));
                     let image = JxlImage::builder().read(bytes.as_slice()).unwrap();
@@ -146,10 +184,96 @@ mod tests {
                     let mut actual = vec![0u8; pixels.len()];
                     let count = render.stream().write_to_buffer(&mut actual);
                     assert_eq!(count, pixels.len());
-                    assert_eq!(actual, pixels, "lossless at quality {quality}");
+                    if quality >= 0.99 {
+                        assert_eq!(actual, pixels, "explicit lossless at quality {quality}");
+                    } else {
+                        assert_eq!(
+                            format!("{:?}", image.frame_header(0).unwrap().encoding),
+                            "VarDct"
+                        );
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn quality_maps_to_vips_distance_and_lossless_requires_explicit_request() {
+        for (quality, expected) in [
+            (0.0, 25.0),
+            (0.3, 6.4),
+            (0.8, 1.9),
+            (0.82, 1.72),
+            (0.98, 0.28),
+            (0.99, 0.0),
+            (1.0, 0.0),
+        ] {
+            let actual = unsafe { vw_jxl_distance(quality) };
+            assert!(
+                (actual - expected).abs() < 0.0001,
+                "quality {quality}: {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn q80_textured_360_thumbnail_is_compact_vardct_and_decodes() {
+        // Deterministic gradients/edges and grain, shared with the Swift test.
+        // A size regression test, not a claim about arbitrary photographs.
+        let mut seed = 42u32;
+        let mut pixels = Vec::with_capacity(360 * 360 * 3);
+        for y in 0..360u32 {
+            for x in 0..360u32 {
+                for c in 0..3u32 {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let grain = ((seed >> 24) % 31) as i32 - 15;
+                    let base = 50 + ((x * (c + 1) + y * (3 - c)) / 4 % 156) as i32;
+                    pixels.push((base + grain).clamp(0, 255) as u8);
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        let bytes = encode(&pixels, 360, 360, 3, 0.8).unwrap();
+        let elapsed = start.elapsed();
+        let lossless = encode(&pixels, 360, 360, 3, 1.0).unwrap();
+        let image = JxlImage::builder().read(bytes.as_slice()).unwrap();
+        assert_eq!((image.width(), image.height()), (360, 360));
+        assert_eq!(
+            format!("{:?}", image.frame_header(0).unwrap().encoding),
+            "VarDct"
+        );
+        let render = image.render_frame(0).unwrap();
+        let mut actual = vec![0u8; pixels.len()];
+        assert_eq!(render.stream().write_to_buffer(&mut actual), pixels.len());
+        let mse = actual
+            .iter()
+            .zip(&pixels)
+            .map(|(&a, &b)| (a as f64 - b as f64).powi(2))
+            .sum::<f64>()
+            / pixels.len() as f64;
+        let psnr = 10.0 * (255.0f64.powi(2) / mse).log10();
+        eprintln!(
+            "360x360 Q80: {} bytes, lossless {} bytes, {:.2} dB PSNR, {:?} host encoding",
+            bytes.len(),
+            lossless.len(),
+            psnr,
+            elapsed
+        );
+        assert!(
+            bytes.len() < 35_000,
+            "Q80 unexpectedly large: {}",
+            bytes.len()
+        );
+        assert!(
+            bytes.len() * 3 < lossless.len(),
+            "Q80 regressed to lossless-sized output"
+        );
+        assert!(psnr > 25.0, "Severe pixel degradation: {psnr} dB");
+        assert_ne!(actual, pixels, "Q80 must actually be lossy");
+        let image = JxlImage::builder().read(lossless.as_slice()).unwrap();
+        let render = image.render_frame(0).unwrap();
+        render.stream().write_to_buffer(&mut actual);
+        assert_eq!(actual, pixels, "Explicit lossless must remain exact");
     }
 
     #[test]
@@ -160,7 +284,7 @@ mod tests {
             (4097, 1, 3, 0.82),
             (u32::MAX, u32::MAX, 4, 0.82),
             (1, 1, 2, 0.82),
-            (1, 1, 3, 0.09),
+            (1, 1, 3, -0.01),
             (1, 1, 3, 1.01),
             (1, 1, 3, f32::NAN),
             (1, 1, 3, f32::INFINITY),
