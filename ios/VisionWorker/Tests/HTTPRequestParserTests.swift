@@ -27,11 +27,13 @@ final class HTTPRequestParserTests: XCTestCase {
     func testHealthContractIncludesNullModelAndEstimate() throws {
         let response = HTTPResponse.json(WorkerSnapshot(
             status: "ok", state: .idle, thermalState: .nominal, availableMemoryMB: 1_024,
-            queueDepth: 0, activeModel: nil, completedJobs: 0, failedJobs: 0, estimatedMS: nil, confidence: nil, jobs: []
+            queueDepth: 0, activeModel: nil, completedJobs: 0, failedJobs: 0, estimatedMS: nil, confidence: nil,
+            jobs: [], recentAccesses: []
         ))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
         XCTAssertTrue(object["active_model"] is NSNull)
         XCTAssertTrue(object["estimated_ms"] is NSNull)
+        XCTAssertEqual((object["recent_accesses"] as? [Any])?.count, 0)
         XCTAssertEqual(object["available_memory_mb"] as? Double, 1_024)
     }
 

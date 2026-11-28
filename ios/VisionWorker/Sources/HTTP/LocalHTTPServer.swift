@@ -141,6 +141,7 @@ private final class HTTPConnection: @unchecked Sendable {
             guard let self else { return }
             if self.responded { self.cancel() }
             else {
+                self.requestTask?.cancel()
                 self.send(.failure(408, code: "request_timeout", message: "Tempo da requisição esgotado."))
             }
         }

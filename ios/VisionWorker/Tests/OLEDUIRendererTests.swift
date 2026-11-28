@@ -1,0 +1,66 @@
+import XCTest
+@testable import VisionWorker
+
+@MainActor
+final class OLEDUIRendererTests: XCTestCase {
+    private func snapshot(accesses: [JobAccessTrace] = []) -> WorkerSnapshot {
+        WorkerSnapshot(status: "ok", state: .busy, thermalState: .nominal,
+                       availableMemoryMB: 1200, queueDepth: 1, activeModel: nil,
+                       completedJobs: 4, failedJobs: 1, estimatedMS: 24.5,
+                       confidence: "calibrated",
+                       jobs: [JobObservation(jobID: UUID(), state: .running, queueWaitMS: 3, queueOrder: 0)],
+                       recentAccesses: accesses)
+    }
+
+    func testSnapshotContainsNetworkOperationsAndAccessTransparency() async throws {
+        let trace = JobAccessTrace(jobID: "AB12CD34", inputBytes: 1024, width: 640, height: 480,
+                                   state: .completed, result: "validated", wasmModules: ["validate.wasm"],
+                                   wasmStatus: "validated", durationMS: 18.2)
+        let input = OLEDUIInput(snapshot: snapshot(accesses: [trace]), ipv4: "192.168.1.10", port: 8085,
+                                listenerState: "ready")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
+        XCTAssertEqual(json["endpoint"] as? String, "192.168.1.10:8085")
+        XCTAssertEqual(json["listener_state"] as? String, "ready")
+        XCTAssertEqual(json["port_configuration"] as? String, "Info.plist WorkerPort; padrão 8085")
+        XCTAssertEqual(json["state"] as? String, "busy")
+        XCTAssertEqual(json["confidence"] as? String, "calibrated")
+        let accesses = try XCTUnwrap(json["recent_accesses"] as? [[String: Any]])
+        XCTAssertEqual(accesses.first?["input_bytes"] as? Int, 1024)
+        XCTAssertEqual(accesses.first?["width"] as? Int, 640)
+        XCTAssertEqual(accesses.first?["wasm_modules"] as? [String], ["validate.wasm"])
+    }
+
+    func testWasmMemoryABIProducesSectionsAndCancelControl() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wasm")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let wasm = try XCTUnwrap(Data(base64Encoded:
+            "AGFzbQEAAAABDAJgAX8Bf2ACf38BfgMDAgABBQQBAQJABx4DBm1lbW9yeQIABWFsbG9jAAAJcmVuZGVyX3VpAAEKFAIFAEGAIAsMAEKACEIghkKkAoQLC6wCAQBBgAgLpAJ7InRpdGxlIjoiVklTSU9OIC8gVEVMRU1FVFJZIiwic3VidGl0bGUiOiJTVEFUVVMgTElWRSIsInNob3dfY2FuY2VsX2J1dHRvbiI6dHJ1ZSwic2VjdGlvbnMiOlt7InRpdGxlIjoiTkVUV09SSyIsInJvd3MiOlt7ImxhYmVsIjoiSVAgLyBQT1JUIiwidmFsdWUiOiIxOTIuMTY4LjEuMTA6ODA4NSIsInRvbmUiOiJhY2NlbnQifV19LHsidGl0bGUiOiJBQ0NFU1MgLyBXQVNNIiwicm93cyI6W3sibGFiZWwiOiJMQVNUIiwidmFsdWUiOiJ2YWxpZGF0ZS53YXNtIFxcdTAwYjcgT0siLCJ0b25lIjoibm9ybWFsIn1dfV19"
+        ))
+        try wasm.write(to: file)
+        let renderInput = OLEDUIInput(
+            snapshot: snapshot(), ipv4: "192.168.1.10", port: 8085, listenerState: "ready"
+        )
+        let rendered = await OLEDUIRenderer(moduleURL: file).render(renderInput)
+        let layout = try XCTUnwrap(rendered)
+        XCTAssertEqual(layout.title, "VISION / TELEMETRY")
+        XCTAssertEqual(layout.sections?.count, 2)
+        XCTAssertEqual(layout.sections?.first?.rows.first?.tone, .accent)
+        XCTAssertTrue(layout.showCancelButton)
+    }
+
+    func testMissingModuleAndInvalidOutputFallBackToNative() async throws {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let input = OLEDUIInput(snapshot: snapshot(), ipv4: "sem rede", port: 8085, listenerState: "stopped")
+        let missingResult = await OLEDUIRenderer(moduleURL: missing).render(input)
+        XCTAssertNil(missingResult)
+        XCTAssertNil(OLEDLayout.decode(Data("not-json".utf8)))
+        XCTAssertNil(OLEDLayout.decode(Data(#"{"rows":[{"label":"x","value":"y","tone":"neon"}]}"#.utf8)))
+        let invalidModule = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wasm")
+        defer { try? FileManager.default.removeItem(at: invalidModule) }
+        try XCTUnwrap(Data(base64Encoded:
+            "AGFzbQEAAAABDAJgAX8Bf2ACf38BfgMDAgABBQQBAQJABx4DBm1lbW9yeQIABWFsbG9jAAAJcmVuZGVyX3VpAAEKEwIFAEGAIAsLAEKACEIghkIIhAsLDwEAQYAICwhub3QtanNvbg=="
+        )).write(to: invalidModule)
+        let invalidResult = await OLEDUIRenderer(moduleURL: invalidModule).render(input)
+        XCTAssertNil(invalidResult)
+    }
+}

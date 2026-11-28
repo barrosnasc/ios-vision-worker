@@ -35,11 +35,21 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   por pipeline, modelo e faixa de bytes. Persistir atomicamente em Application
   Support. `POST /pipelines/estimate` recebe `input_bytes`; run publica
   `estimated_ms` e `confidence` e revalida `X-Max-Budget-MS` antes de executar.
+- Guardar em memória os últimos 64 resumos de acesso (bytes, dimensões,
+  resultado e módulos Wasm), sem conteúdo de imagem. Desconexão/timeout cancela
+  a Task da requisição e encaminha cancelamento cooperativo ao worker; a FIFO
+  só avança depois da saída do pipeline ativo.
 - `Runtime/` interpreta validate.wasm via WasmKit, sem imports do host. Usar
   Documents antes do bundle e fallback nativo apenas para ausência de módulo.
   `X-Wasm-Wait-MS` ativa a etapa de teste `wait.wasm`, que importa
   `env.wait_ms` com espera limitada e checagens de cancelamento. Jobs cancelados
   e de teste de espera ficam fora da EMA. O README contém os comandos curl.
+- `Runtime/OLEDUIRenderer.swift` carrega opcionalmente `Documents/ui.wasm`.
+  Entrada/saída são JSON UTF-8 na memória linear: `alloc(i32)->i32` devolve a
+  área de entrada e `render_ui(i32,i32)->i64` devolve `(out_ptr << 32) | out_len`.
+  Limitar a saída a 8 linhas e 4 seções. Ausência, trap, limite ou JSON inválido
+  usa a OLED SwiftUI nativa. Brilho <=12%, idle timer, pixel shift a cada 30 s
+  e ação de cancelamento continuam no host.
 - `Models/`: contrato de cache com **1 slot ativo**; liberar explicitamente o
   modelo anterior antes de carregar outro. Teto de planejamento de **~4,5 GB
   de RAM para o processo inteiro**, sujeito ao limite real imposto pelo iOS.

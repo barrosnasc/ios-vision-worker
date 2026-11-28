@@ -7,11 +7,15 @@ final class AppState: ObservableObject {
     @Published private(set) var localIP = "detectando…"
     @Published private(set) var serverMessage = "Iniciando…"
     @Published private(set) var isWorkerActive = false
+    @Published private(set) var listenerState = "starting"
+    @Published private(set) var oledLayout: OLEDLayout?
     let port: UInt16
     let appVersion: String
 
     private let worker = WorkerService()
+    private let uiRenderer = OLEDUIRenderer()
     private var monitorTask: Task<Void, Never>?
+    private var displayGuardTask: Task<Void, Never>?
     private var foreground = false
 
     func cancelRunningJob() {
@@ -35,14 +39,29 @@ final class AppState: ObservableObject {
         guard !foreground else { return }
         foreground = true
         serverMessage = "Iniciando…"
+        listenerState = "starting"
         server.start(port: port)
-        monitorTask = Task { [weak self, worker] in
+        displayGuardTask = Task { [weak self] in
+            while !Task.isCancelled {
+                if self?.isWorkerActive == true {
+                    UIScreen.main.brightness = min(UIScreen.main.brightness, 0.12)
+                }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+        monitorTask = Task { [weak self, worker, uiRenderer] in
             while !Task.isCancelled {
                 let snapshot = await worker.snapshot()
                 let ip = await Task.detached(priority: .utility) { NetworkAddress.localIPv4() }.value
                 guard !Task.isCancelled else { return }
                 self?.snapshot = snapshot
                 self?.localIP = ip
+                let port = self?.port ?? 8085
+                let input = OLEDUIInput(snapshot: snapshot, ipv4: ip, port: port,
+                                        listenerState: self?.listenerState ?? "unknown")
+                let layout = await Task.detached(priority: .utility) { await uiRenderer.render(input) }.value
+                guard !Task.isCancelled else { return }
+                self?.oledLayout = layout
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
@@ -52,9 +71,13 @@ final class AppState: ObservableObject {
         foreground = false
         monitorTask?.cancel()
         monitorTask = nil
+        displayGuardTask?.cancel()
+        displayGuardTask = nil
         server.stop()
         Task { await worker.setAccepting(false) }
         isWorkerActive = false
+        listenerState = "stopped"
+        oledLayout = nil
         serverMessage = "Pausado"
         restoreDisplay()
     }
@@ -67,6 +90,7 @@ final class AppState: ObservableObject {
             // Uma ida ao background pode acontecer durante o await.
             guard foreground else { await worker.setAccepting(false); return }
             isWorkerActive = true
+            listenerState = "ready"
             serverMessage = "HTTP ativo"
             if originalBrightness == nil { originalBrightness = UIScreen.main.brightness }
             UIScreen.main.brightness = min(UIScreen.main.brightness, 0.12)
@@ -74,8 +98,13 @@ final class AppState: ObservableObject {
         case .stopped, .failed:
             await worker.setAccepting(false)
             isWorkerActive = false
-            if case .failed(let message) = status { serverMessage = "Erro: \(message)" }
-            else { serverMessage = "Pausado" }
+            if case .failed(let message) = status {
+                listenerState = "failed"
+                serverMessage = "Erro: \(message)"
+            } else {
+                listenerState = "stopped"
+                serverMessage = "Pausado"
+            }
             restoreDisplay()
         }
     }

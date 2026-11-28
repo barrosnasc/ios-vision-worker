@@ -20,10 +20,11 @@ ios/VisionWorker/
     Worker/                       estado, recursos, FIFO e EMA
     HTTP/                         NWListener, parser HTTP e IP local
     Pipeline/                     ImageIO fora da main thread
-    Runtime/                      ABI de validação e interpretador WasmKit
+    Runtime/                      ABI Wasm de pipeline e renderização OLED
     Models/                       contrato de cache de 1 slot; vazio nesta fase
     UI/                           OLEDStatusView
-  Tests/                          conservação, parser, FIFO, ImageIO, EMA, orçamento e Wasm
+  Tests/                          conservação, FIFO, ImageIO, EMA, orçamento e UI Wasm
+  Examples/                       exemplo Rust sem WASI para ui.wasm
 scripts/validate.py               validação de sintaxe/configuração no Linux/macOS
 .github/workflows/build-ios-ipa.yml
 ```
@@ -256,6 +257,57 @@ curl -sS -i "$base/pipelines/jobs/$id"
 Para testar a FIFO, repita o POST com novos UUIDs enquanto o primeiro está
 em espera e consulte o estado antes de cancelar um job pendente.
 
+### Personalizar a tela OLED com `ui.wasm`
+
+O app procura `Documents/ui.wasm`, visível em **Arquivos → No Meu iPhone →
+Vision Worker**. Substitua o arquivo para alterar o conteúdo sem recompilar o IPA;
+a tela atualiza em até dois segundos. Remova-o para voltar à tela SwiftUI nativa.
+Módulo ausente, trap, arquivo acima de 256 KiB, memória acima de 4 MiB, saída
+acima de 8 KiB, JSON inválido ou layout fora dos limites também usa o fallback.
+O Wasm não controla brilho, bloqueio automático, deslocamento de pixels, fila ou
+ação de cancelamento.
+
+ABI com a memória linear exportada como `memory` e buffers UTF-8:
+
+```text
+alloc(size: i32) -> i32
+render_ui(input_ptr: i32, input_len: i32) -> i64
+```
+
+`alloc` retorna espaço para o JSON de entrada. `render_ui` devolve
+`(output_ptr << 32) | output_len` nos 64 bits. O host limita ponteiros/tamanhos,
+entrada a 16 KiB, saída a 8 KiB e valida o JSON. A entrada contém `state`,
+`ipv4`, `port`, `endpoint`, `listener_state`, `interface`, `ip_configuration`,
+`port_configuration`, `thermal_state`, `available_memory_mb`, `queue_depth`,
+`active_job`, `jobs`, `completed_jobs`, `failed_jobs`, `estimated_ms`,
+`confidence` e até oito `recent_accesses`. Cada acesso contém bytes, dimensões
+quando disponíveis, estado/resultado, duração e módulos (`validate.wasm`,
+`wait.wasm` ou `fallback`). `/health` inclui até 64 desses resumos; a UI recebe
+os oito mais recentes. São metadados; bytes das imagens não são retidos.
+
+A saída aceita `title`, `subtitle`, `sections` (até quatro; cada seção tem
+`title` e `rows`) ou `rows` simples, com máximo total de oito linhas, e
+`show_cancel_button`. Cada linha exige `label`, `value` e `tone`: `normal`,
+`accent`, `warning` ou `muted`; textos têm limite de 80 caracteres. O SwiftUI só
+mostra o botão pedido pelo módulo quando existe job ativo e executa o
+cancelamento no worker nativo.
+
+O exemplo `ios/VisionWorker/Examples/ui-transparent-hud.rs` monta um HUD sóbrio
+com seções Status, Network e Access/Wasm. Com Rust e o target WebAssembly:
+
+```bash
+rustup target add wasm32-unknown-unknown
+rustc --edition=2021 --target wasm32-unknown-unknown --crate-type=cdylib \
+  -C opt-level=s -C panic=abort \
+  ios/VisionWorker/Examples/ui-transparent-hud.rs -o ui.wasm
+```
+
+Copie `ui.wasm` para **Arquivos → No Meu iPhone → Vision Worker**. O exemplo
+usa allocator próprio, não importa WASI, e usa os campos de estado recebidos.
+O limite de brilho em 12%, idle timer e pixel shift de 30 segundos permanecem
+sob controle do app. Instale apenas módulos confiáveis: WasmKit limita tamanho e
+memória, mas não interrompe um módulo que entre em loop infinito.
+
 Há **1 job em execução + até 2 aguardando**, em FIFO. Temperatura `serious` ou
 `critical` (ou desconhecida), ou menos de 512 MiB disponíveis, ativam `conserving`;
 a recuperação requer ao menos 768 MiB e temperatura `nominal`/`fair`. Os recursos
@@ -272,7 +324,9 @@ Outras respostas: `400` requisição vazia/inválida, `411` sem Content-Length,
 `413` corpo acima de 12 MiB, `415` tipo de conteúdo inválido, `422` imagem não
 reconhecida e `431` cabeçalhos acima de 16 KiB. O servidor suporta `100-continue`,
 fecha a conexão após cada resposta e rejeita chunked/pipelining. Limita conexões
-admitidas a 12, upload a 15 s e espera de resposta a 60 s. Jobs já admitidos podem
-terminar mesmo se o cliente desconectar ou atingir o timeout; não há retry
+admitidas a 12, upload a 15 s e espera de resposta a 60 s. Desconexão ou timeout
+cancela o job associado: jobs na fila são removidos, e jobs ativos recebem
+cancelamento cooperativo. O slot FIFO só avança quando o pipeline ativo termina.
+Cancelamentos não afetam contadores concluídos/falhos nem a EMA. Não há retry
 automático nem idempotência nesta fase. Use apenas em LAN confiável: não há
 autenticação/TLS neste esqueleto e o listener não deve ser exposto à internet.

@@ -34,6 +34,17 @@ jobs:
           restore-keys: |
             brew-xcodegen-v1-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Cache SwiftPM packages and Xcode DerivedData
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/SourcePackages
+            build/TestDerivedData
+            build/DerivedData
+          key: ios-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/VisionWorker/project.yml', 'ios/VisionWorker/Sources/**/*.swift', 'ios/VisionWorker/Tests/**/*.swift', 'ios/VisionWorker/Resources/Info.plist') }}
+          restore-keys: |
+            ios-build-v1-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Install XcodeGen with Homebrew
         run: |
           set -euo pipefail
@@ -69,6 +80,7 @@ jobs:
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             -derivedDataPath build/TestDerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -84,6 +96,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

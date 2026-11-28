@@ -13,12 +13,14 @@ struct WorkerSnapshot: Codable, Sendable {
 
     let confidence: String?
     let jobs: [JobObservation]
+    let recentAccesses: [JobAccessTrace]
 
     // O contrato HTTP exige active_model e estimated_ms mesmo quando nulos.
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(confidence, forKey: .confidence)
         try container.encode(jobs, forKey: .jobs)
+        try container.encode(recentAccesses, forKey: .recentAccesses)
         try container.encode(status, forKey: .status)
         try container.encode(state, forKey: .state)
         try container.encode(thermalState, forKey: .thermalState)
@@ -73,6 +75,23 @@ struct JobObservation: Codable, Sendable {
     let queueOrder: Int
 }
 
+struct JobAccessTrace: Codable, Sendable {
+    let jobID: String
+    let inputBytes: Int
+    let width: Int?
+    let height: Int?
+    let state: JobState
+    let result: String
+    let wasmModules: [String]
+    let wasmStatus: String?
+    let durationMS: Double
+
+    enum CodingKeys: String, CodingKey {
+        case jobID = "job_id", inputBytes = "input_bytes", width, height, state, result
+        case wasmModules = "wasm_modules", wasmStatus = "wasm_status", durationMS = "duration_ms"
+    }
+}
+
 enum JobControlError: Error {
     case duplicateID
     case cancelled(UUID)
@@ -97,6 +116,7 @@ actor WorkerService {
     private var waiting: [Job] = []
     private var running: (id: UUID, submittedAt: UInt64, task: Task<PipelineOutput, Error>)?
     private var recent: [JobStatus] = []
+    private var recentAccesses: [JobAccessTrace] = []
     private let maximumRecentJobs = 64
     private var draining = false
     private var accepting = false
@@ -143,7 +163,7 @@ actor WorkerService {
             thermalState: sample.thermal, availableMemoryMB: sample.availableMemoryMB,
             queueDepth: waiting.count, activeModel: model,
             completedJobs: completedJobs, failedJobs: failedJobs, estimatedMS: lastEstimate?.estimatedMS,
-            confidence: lastEstimate?.confidence, jobs: jobs
+            confidence: lastEstimate?.confidence, jobs: jobs, recentAccesses: recentAccesses
         )
     }
 
@@ -185,10 +205,37 @@ actor WorkerService {
         return status(id: id)
     }
 
-    private func finish(_ job: Job, state: JobState, result: Result<JobResponse, Error>) {
+    private func finish(_ job: Job, state: JobState, result: Result<JobResponse, Error>, trace: JobAccessTrace? = nil) {
         if recent.count == maximumRecentJobs { recent.removeFirst() }
         recent.append(JobStatus(jobID: job.id, state: state))
+        if recentAccesses.count == maximumRecentJobs { recentAccesses.removeFirst() }
+        recentAccesses.append(trace ?? accessTrace(job, state: state))
         job.continuation.resume(with: result)
+    }
+
+    private func accessTrace(_ job: Job, state: JobState, result: String? = nil,
+                             image: ImageMetadata? = nil, wasm: WasmStepResult? = nil,
+                             wasmModules: [String]? = nil, wasmStatus: String? = nil,
+                             durationMS: Double = 0) -> JobAccessTrace {
+        JobAccessTrace(jobID: String(job.id.uuidString.prefix(8)), inputBytes: job.data.count,
+                       width: image?.width, height: image?.height, state: state,
+                       result: result ?? state.rawValue, wasmModules: wasm?.modules ?? wasmModules ?? [],
+                       wasmStatus: wasm?.status ?? wasmStatus, durationMS: durationMS)
+    }
+
+    private func failureAccessTrace(_ job: Job, error: Error, durationMS: Double) -> JobAccessTrace {
+        if error is PipelineError { return accessTrace(job, state: .failed, durationMS: durationMS) }
+        let modules = job.waitMS == nil ? ["validate.wasm"] : ["wait.wasm"]
+        let result: String
+        if let wasmError = error as? WasmStepError {
+            switch wasmError {
+            case .rejected: result = "rejected"
+            case .waitLimitExceeded: result = "wait_limit_exceeded"
+            case .invalidModule: result = "invalid_module"
+            }
+        } else { result = "failed" }
+        return accessTrace(job, state: .failed, result: result, wasmModules: modules,
+                           wasmStatus: result, durationMS: durationMS)
     }
 
     private func checkBudget(_ budget: Double?, key: EstimateKey, waitMS: UInt32?) throws {
@@ -203,6 +250,7 @@ actor WorkerService {
     func run(
         imageData: Data, maxBudgetMS: Double? = nil, id: UUID = UUID(), waitMS: UInt32? = nil
     ) async throws -> JobResponse {
+        try Task.checkCancellation()
         guard status(id: id) == nil else { throw JobControlError.duplicateID }
         refreshState()
         guard accepting else { throw rejection(code: "worker_inactive") }
@@ -211,16 +259,26 @@ actor WorkerService {
 
         let key = EstimateKey(inputBytes: imageData.count)
         try checkBudget(maxBudgetMS, key: key, waitMS: waitMS)
-        return try await withCheckedThrowingContinuation { continuation in
-            waiting.append(Job(
-                id: id, waitMS: waitMS, key: key, budget: maxBudgetMS, data: imageData,
-                submittedAt: DispatchTime.now().uptimeNanoseconds, continuation: continuation
-            ))
-            if !draining {
-                // Reservar o dreno antes do Task: nenhuma reentrada pode criar outro.
-                draining = true
-                Task { await drain() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                waiting.append(Job(
+                    id: id, waitMS: waitMS, key: key, budget: maxBudgetMS, data: imageData,
+                    submittedAt: DispatchTime.now().uptimeNanoseconds, continuation: continuation
+                ))
+                if !draining {
+                    // Reservar o dreno antes do Task: nenhuma reentrada pode criar outro.
+                    draining = true
+                    Task { await drain() }
+                }
             }
+        } onCancel: {
+            // NWConnection cancela a Task da requisição ao fechar ou expirar a conexão.
+            // Levar a mesma operação ao actor remove a espera ou sinaliza o pipeline ativo.
+            Task { await self.cancel(id: id) }
         }
     }
 
@@ -248,7 +306,9 @@ actor WorkerService {
             let result = await task.result
             running = nil
             if task.isCancelled {
-                finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)))
+                finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)),
+                       trace: accessTrace(job, state: .cancelled,
+                                          durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - start)))
                 continue
             }
             do {
@@ -274,10 +334,13 @@ actor WorkerService {
                     ),
                     estimatedMS: estimate.estimatedMS + Double(job.waitMS ?? 0),
                     confidence: job.waitMS == nil ? estimate.confidence : "heuristic", wasm: output.wasm
-                )))
+                )), trace: accessTrace(job, state: .completed, result: output.wasm.status,
+                                      image: output.image, wasm: output.wasm, durationMS: totalMS))
             } catch {
                 failedJobs += 1
-                finish(job, state: .failed, result: .failure(error))
+                finish(job, state: .failed, result: .failure(error),
+                       trace: failureAccessTrace(job, error: error,
+                                                 durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - start)))
             }
         }
         draining = false

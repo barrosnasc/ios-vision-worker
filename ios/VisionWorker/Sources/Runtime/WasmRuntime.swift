@@ -4,6 +4,15 @@ import Foundation
 struct WasmStepResult: Codable, Sendable {
     let engine: String
     let status: String
+    let modules: [String]
+    let durationMS: Double
+
+    init(engine: String, status: String, modules: [String] = [], durationMS: Double = 0) {
+        self.engine = engine
+        self.status = status
+        self.modules = modules
+        self.durationMS = durationMS
+    }
 }
 
 protocol WasmRuntime: Sendable {
@@ -43,15 +52,19 @@ struct MetadataWasmRuntime: WasmRuntime {
     }
 
     func processMetadata(_ metadata: ImageMetadata, waitMS: UInt32?) async throws -> WasmStepResult {
+        let start = DispatchTime.now().uptimeNanoseconds
+        var modules: [String] = []
         try Task.checkCancellation()
-        if let waitMS { try executeWait(testDurationMS: waitMS) }
+        if let waitMS { try executeWait(testDurationMS: waitMS); modules.append("wait.wasm") }
         try Task.checkCancellation()
 
         guard let url = moduleURL(local: localModule, bundled: bundledModule) else {
-            return waitMS == nil
-                ? WasmStepResult(engine: "native", status: "fallback")
-                : WasmStepResult(engine: "WasmKit", status: "waited")
+            if waitMS == nil { modules.append("fallback") }
+            return WasmStepResult(engine: waitMS == nil ? "native" : "WasmKit",
+                                  status: waitMS == nil ? "fallback" : "waited", modules: modules,
+                                  durationMS: Self.elapsedMS(since: start))
         }
+        modules.append("validate.wasm")
         let module = try readModule(url)
         let store = Store(engine: Engine())
         store.resourceLimiter = MetadataLimits()
@@ -61,7 +74,8 @@ struct MetadataWasmRuntime: WasmRuntime {
               let width = UInt32(exactly: metadata.width), let height = UInt32(exactly: metadata.height)
         else { throw WasmStepError.invalidModule }
         guard try validate([.i32(width), .i32(height)]) == [.i32(1)] else { throw WasmStepError.rejected }
-        return WasmStepResult(engine: "WasmKit", status: "validated")
+        return WasmStepResult(engine: "WasmKit", status: "validated", modules: modules,
+                              durationMS: Self.elapsedMS(since: start))
     }
 
     private func executeWait(testDurationMS: UInt32) throws {
@@ -98,6 +112,10 @@ struct MetadataWasmRuntime: WasmRuntime {
 
     private func moduleURL(local: URL, bundled: URL?) -> URL? {
         FileManager.default.fileExists(atPath: local.path) ? local : bundled
+    }
+
+    private static func elapsedMS(since start: UInt64) -> Double {
+        Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
     }
 
     private func readModule(_ url: URL) throws -> Module {

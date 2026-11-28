@@ -20,6 +20,23 @@ private actor GatedPipeline: ImagePipeline {
     func release() { gate?.resume(); gate = nil }
 }
 
+private actor FailThenSuccessPipeline: ImagePipeline {
+    private var gate: CheckedContinuation<Void, Never>?
+    private(set) var started: [UInt8] = []
+
+    func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput {
+        started.append(imageData[0])
+        if imageData[0] == 1 {
+            await withCheckedContinuation { gate = $0 }
+            throw PipelineError.invalidImage
+        }
+        return PipelineOutput(image: ImageMetadata(width: 2, height: 3, format: "image/test", frameCount: 1),
+                              metadataMS: 1, wasm: WasmStepResult(engine: "native", status: "fallback", modules: ["fallback"]))
+    }
+
+    func releaseFailure() { gate?.resume(); gate = nil }
+}
+
 @MainActor
 final class WorkerServiceTests: XCTestCase {
     func testFIFOAndQueueCapacityDuringSuspendedExecution() async throws {
@@ -50,6 +67,9 @@ final class WorkerServiceTests: XCTestCase {
         XCTAssertEqual(snapshot.completedJobs, 2)
         XCTAssertEqual(snapshot.state, .idle)
         XCTAssertNotNil(snapshot.estimatedMS)
+        XCTAssertEqual(snapshot.recentAccesses.count, 2)
+        XCTAssertEqual(snapshot.recentAccesses.last?.inputBytes, 1)
+        XCTAssertEqual(snapshot.recentAccesses.last?.width, 1)
     }
 
     func testQueuedJobRechecksBudgetAfterPrecedingMeasurement() async throws {
@@ -93,6 +113,44 @@ final class WorkerServiceTests: XCTestCase {
         } catch { XCTFail("Erro inesperado: \(error)") }
         let started = await pipeline.started
         XCTAssertTrue(started.isEmpty)
+    }
+
+    func testMetadataFailureDoesNotStrandQueuedJobOrWorkerState() async throws {
+        let pipeline = FailThenSuccessPipeline()
+        let estimatorFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: estimatorFile) }
+        let service = WorkerService(pipeline: pipeline, estimator: DurationEstimator(file: estimatorFile)) {
+            ResourceSample(thermal: .nominal, availableMemoryBytes: 2_000_000_000)
+        }
+        await service.setAccepting(true)
+        let failedID = UUID(), successID = UUID()
+        let failed = Task {
+            await PipelineRouter.route(HTTPRequest(
+                method: "POST", path: "/pipelines/run",
+                headers: ["content-type": "image/png", "x-job-id": failedID.uuidString], body: Data([1])
+            ), worker: service)
+        }
+        try await waitUntil { await pipeline.started == [1] }
+        let succeeding = Task {
+            await PipelineRouter.route(HTTPRequest(
+                method: "POST", path: "/pipelines/run",
+                headers: ["content-type": "image/png", "x-job-id": successID.uuidString], body: Data([2])
+            ), worker: service)
+        }
+        try await waitUntil { await service.status(id: successID)?.state == .queued }
+        await pipeline.releaseFailure()
+        let failedResponse = await failed.value
+        let successResponse = await succeeding.value
+        XCTAssertEqual(failedResponse.status, 422)
+        XCTAssertEqual(successResponse.status, 200)
+        let snapshot = await service.snapshot()
+        XCTAssertEqual(snapshot.state, .idle)
+        XCTAssertEqual(snapshot.queueDepth, 0)
+        XCTAssertEqual(snapshot.failedJobs, 1)
+        XCTAssertEqual(snapshot.completedJobs, 1)
+        let estimate = await service.estimate(inputBytes: 1)
+        XCTAssertEqual(estimate.samples, 1, "Somente o job concluído entra na EMA")
+        XCTAssertEqual(estimate.confidence, "heuristic")
     }
 
     private func waitUntil(_ predicate: () async -> Bool) async throws {
