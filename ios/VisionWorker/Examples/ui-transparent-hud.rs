@@ -465,7 +465,7 @@ mod tests {
     fn live_worker_and_recent_audit_are_rendered_in_host_order() {
         let output = render_layout(
             r#"{
-          "state":"busy","endpoint":"192.168.18.137:8085","listener_state":"ready",
+          "state":"busy","endpoint":"192.0.2.10:8085","listener_state":"ready",
           "available_memory_mb":3365.34,"thermal_state":"nominal","queue_depth":2,
           "active_job":{"job_id":"ABCDEF12","state":"running"},
           "jobs":[{"job_id":"ABCDEF12","state":"running"},{"job_id":"12345678","state":"queued"},{"job_id":"87654321","state":"queued"}],

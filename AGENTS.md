@@ -76,6 +76,10 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 
 ## Regras para alterações
 
+Ferramentas pessoais de publicação e suas configurações ficam fora deste
+repositório. Não versionar caminhos locais, contas pessoais ou configuração
+de serviços do computador.
+
 1. Manter sempre compilável por `xcodebuild`, inclusive Release para dispositivo,
    com `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""`.
    `project.yml` é a fonte de verdade; não editar `.xcodeproj` manualmente.
