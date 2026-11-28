@@ -13,7 +13,9 @@ notices are bundled in `Resources/JXLEncoder-Licenses.txt`.
 `scripts/build-jxl.sh` runs release host Rust tests plus a C ABI link smoke test,
 then on macOS builds device arm64 and simulator arm64/x86_64. The explicit
 `scripts/jxl-ios.cmake` toolchain selects iOS 18, SDK and architecture without
-signing or running target executables. Cargo bundles dependent static archives
+signing or running target executables. Compile/link probes remain enabled:
+static-only probes incorrectly enable libjxl fuzzers and detect Emscripten on
+Apple targets. Fuzzer/developer executables are explicitly disabled for iOS. Cargo bundles dependent static archives
 into `libvisionworker_jxl.a`; the app must link system libc++ (project.yml).
 The output is one XCFramework with a universal simulator slice. CMake and a C++
 compiler are build prerequisites; SDK Apple/Xcode is required for iOS slices.
