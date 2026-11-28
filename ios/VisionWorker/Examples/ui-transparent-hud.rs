@@ -78,6 +78,9 @@ fn sparkline(series: Json<'_>, field: &str, ceiling: Option<f64>) -> String {
         .unwrap_or_else(|| values.iter().flatten().copied().fold(0.0, f64::max))
         .max(0.001);
     let levels: Vec<_> = "▁▂▃▄▅▆▇█".chars().collect();
+    if values.is_empty() {
+        return String::from("·");
+    }
     values
         .iter()
         .map(|value| {
@@ -89,6 +92,9 @@ fn sparkline(series: Json<'_>, field: &str, ceiling: Option<f64>) -> String {
 }
 
 fn flags_text(flags: Json<'_>) -> String {
+    if flags.0.is_empty() || flags.0 == "null" {
+        return String::from("--");
+    }
     let flags: Vec<_> = flags
         .items()
         .map(|flag| match flag.text().as_str() {
@@ -186,12 +192,14 @@ fn render_layout(input: &str) -> String {
                     .items()
                     .map(Json::text)
                     .collect();
+                let job_id = access.field("job_id").text();
+                let short_id: String = job_id.chars().take(8).collect();
                 layout(
                     "VISION / DATA",
-                    &access.field("job_id").text(),
+                    &short_id,
                     &[
                         section(
-                            "REQUEST",
+                            &format!("REQUEST / {job_id}"),
                             &[
                                 row(
                                     "TYPE / BYTES",
@@ -545,6 +553,8 @@ mod tests {
             r#"[{"usage_percent":0,"latency_ms":null},{"usage_percent":50,"latency_ms":5},{"usage_percent":100,"latency_ms":10}]"#,
         );
         assert_eq!(sparkline(series, "usage_percent", Some(100.0)), "▁▄█");
+        assert_eq!(sparkline(Json("[]"), "latency_ms", None), "·");
+        assert_eq!(flags_text(Json("")), "--");
         assert_eq!(sparkline(series, "latency_ms", None), "·▄█");
         let output = render_layout(r#"{"ui_page":"usage","avg_ms":12.5,"latency_samples":3}"#);
         assert!(output.contains("12.5 ms"));

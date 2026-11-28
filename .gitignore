@@ -9,3 +9,4 @@ __pycache__/
 .venv/
 ios/VisionWorker/Examples/target/
 ios/VisionWorker/Resources/analyze.wasm
+.venv-wasm/

@@ -48,8 +48,41 @@ private actor CancellationAwarePipeline: ImagePipeline {
     }
 }
 
+private struct ImmediateMetadataPipeline: ImagePipeline {
+    func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput {
+        PipelineOutput(image: ImageMetadata(width: 2, height: 3, format: "image/test", frameCount: 1,
+                                           inputBytes: imageData.count),
+                       metadataMS: 0, wasm: WasmStepResult(engine: "native", status: "fallback"))
+    }
+}
+
 @MainActor
 final class WorkerServiceTests: XCTestCase {
+    func testHistoryEvictionAndRollingMeanKeepOnlyLast64Jobs() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let worker = WorkerService(pipeline: ImmediateMetadataPipeline(), estimator: DurationEstimator(file: file)) {
+            ResourceSample(thermal: .nominal, availableMemoryBytes: 2_000_000_000)
+        }
+        await worker.setAccepting(true)
+        var responses: [JobResponse] = []
+        for _ in 0..<65 {
+            responses.append(try await worker.run(imageData: Data([1]), contentType: "image/test"))
+        }
+        let snapshot = await worker.snapshot()
+        XCTAssertEqual(snapshot.recentAccesses.count, 64)
+        XCTAssertEqual(snapshot.latencySamples, 64)
+        XCTAssertEqual(snapshot.recentAccesses.first?.jobID, responses[1].jobID)
+        XCTAssertEqual(snapshot.recentAccesses.last?.request?.contentType, "image/test")
+        XCTAssertEqual(snapshot.recentAccesses.last?.image?.frameCount, 1)
+        let expected = responses.dropFirst().reduce(0) { $0 + $1.metrics.totalMS } / 64
+        XCTAssertEqual(try XCTUnwrap(snapshot.avgMS), expected, accuracy: 0.000001)
+        let evicted = await worker.status(id: try XCTUnwrap(UUID(uuidString: responses[0].jobID)))
+        XCTAssertNil(evicted)
+        let retained = await worker.status(id: try XCTUnwrap(UUID(uuidString: responses[1].jobID)))
+        XCTAssertNotNil(retained?.access)
+    }
+
     func testFIFOAndQueueCapacityDuringSuspendedExecution() async throws {
         let pipeline = GatedPipeline()
         let estimateFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -254,7 +254,9 @@ actor WorkerService {
         case .queued, .running, .cancelling, .cancelled: break
         }
         if recent.count == maximumRecentJobs { recent.removeFirst() }
-        let access = trace ?? accessTrace(job, state: state,
+        var reason: String?
+        if case .failure(let rejection as WorkerRejection) = result { reason = rejection.code }
+        let access = trace ?? accessTrace(job, state: state, result: reason,
             durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt))
         recent.append(JobStatus(jobID: job.id, state: state, request: job.request, access: access))
         if recentAccesses.count == maximumRecentJobs { recentAccesses.removeFirst() }
@@ -282,7 +284,8 @@ actor WorkerService {
             return accessTrace(job, state: .failed, result: failure.result.status,
                                wasm: failure.result, durationMS: durationMS)
         }
-        return accessTrace(job, state: .failed, durationMS: durationMS)
+        return accessTrace(job, state: .failed, result: error is PipelineError ? "invalid_image" : "failed",
+                           durationMS: durationMS)
     }
 
     private func checkBudget(_ budget: Double?, key: EstimateKey, waitMS: UInt32?) throws {
@@ -359,8 +362,16 @@ actor WorkerService {
             telemetry.setBusy(false, now: DispatchTime.now().uptimeNanoseconds)
             running = nil
             if task.isCancelled {
+                let image: ImageMetadata?
+                let wasm: WasmStepResult?
+                switch result {
+                case .success(let output): image = output.image; wasm = output.wasm
+                case .failure(let failure as PipelineExecutionFailure): image = failure.image; wasm = failure.wasm
+                case .failure(let failure as WasmExecutionFailure): image = nil; wasm = failure.result
+                case .failure: image = nil; wasm = nil
+                }
                 finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)),
-                       trace: accessTrace(job, state: .cancelled,
+                       trace: accessTrace(job, state: .cancelled, result: "cancelled", image: image, wasm: wasm,
                                           durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt)))
                 continue
             }

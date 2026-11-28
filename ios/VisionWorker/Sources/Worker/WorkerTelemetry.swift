@@ -70,6 +70,7 @@ struct WorkerTelemetry: Sendable {
 
 enum TelemetrySparkline {
     static func render(_ values: [Double?], ceiling: Double? = nil) -> String {
+        guard !values.isEmpty else { return "·" }
         let levels = Array("▁▂▃▄▅▆▇█")
         let scale = max(ceiling ?? values.compactMap { $0 }.max() ?? 0, 0.001)
         return String(values.suffix(30).map { value in
