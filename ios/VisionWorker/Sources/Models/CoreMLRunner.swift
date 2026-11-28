@@ -96,6 +96,9 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     result.loadMS += elapsed(loadStart)
                     try check(cancellation, generation: generation)
                     guard let model else { throw InferenceError(code: "model_load_failed", message: "Modelo indisponível: \(role).") }
+                    guard metadata.width > 0, metadata.height > 0, metadata.width <= 40_000_000 / metadata.height else {
+                        throw InferenceError(code: "image_too_large", message: "Inferência limitada a 40 megapixels.")
+                    }
                     let workingBytes = UInt64(metadata.width) * UInt64(metadata.height) * 16 + WorkerStateMachine.lowMemoryBytes
                     guard resources().availableMemoryBytes > workingBytes else {
                         throw WorkerRejection(code: "conserving", message: "Memória disponível insuficiente para o bitmap e margem do worker.", retryAfter: 2)
@@ -121,6 +124,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     try check(cancellation, generation: generation)
                     let inferStart = DispatchTime.now().uptimeNanoseconds
                     let provider = try MLDictionaryFeatureProvider(dictionary: [descriptor.input: MLFeatureValue(multiArray: array)])
+                    result.executedModels.append(role)
                     let prediction = try model.prediction(from: provider)
                     guard let output = prediction.featureValue(for: descriptor.output)?.multiArrayValue,
                           output.count <= 100_000 else {
@@ -136,12 +140,14 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                         result.embeddings[role] = EmbeddingResult(model: descriptor.modelID, vector: try InferencePostprocessing.embedding(vector))
                     }
                     result.inferMS += elapsed(inferStart)
-                    result.executedModels.append(role)
                     try check(cancellation, generation: generation)
                 }
             }
         } catch {
-            throw InferenceExecutionFailure(cause: error, executedModels: result.executedModels)
+            let cause: any Error
+            if error is InferenceError || error is WorkerRejection || error is CancellationError { cause = error }
+            else { cause = InferenceError(code: "coreml_failed", message: "Falha ao compilar, carregar ou executar o modelo Core ML.") }
+            throw InferenceExecutionFailure(cause: cause, executedModels: result.executedModels)
         }
         return result
     }

@@ -559,8 +559,10 @@ python3.11 -m venv .venv-coreml
 
 Use pelo menos três imagens representativas, incluindo JPEG, PNG, orientação e
 proporções variadas. Não use somente ruído para certificar modelos de produção.
-O script compara cada saída da ponte e cada previsão Core ML com ONNX Runtime:
-cosseno **>=0,999** para cada imagem e, no Danbooru, erro absoluto máximo <=0,001.
+O script mede cada saída da ponte para diagnóstico e compara cada previsão Core ML
+com ONNX Runtime: exige cosseno **>=0,999** para cada imagem e, no Danbooru,
+erro absoluto máximo <=0,001. A ponte pode divergir (especialmente em quantização
+dinâmica); somente a medição Core ML final pode certificar o pacote.
 Gera `parity.json` com hashes ONNX/imagens e medições. Só gera `manifest.json`
 instalável depois de passar a paridade Core ML real. Um erro invalida a
 certificação anterior, retorna código não zero e deixa o modelo indisponível.
@@ -583,7 +585,9 @@ Perfis de entrada correspondentes ao Python:
 
 O host implementa Lanczos-3 antialias com arredondamento inteiro de 22 bits por
 passagem e testes contra pixels Pillow. Decodificadores ImageIO e Pillow/libjpeg
-podem divergir em JPEG, perfis ICC, CMYK e alpha premultiplicado: a paridade de
+podem divergir em JPEG e alpha premultiplicado. O host lê canais diretamente,
+sem CGContext nem conversão ICC, e recusa representações não RGB/grayscale de 8 bits (como CMYK
+ou HDR) com 422 `unsupported_pixel_format`, permitindo fallback local. Ainda assim, a paridade de
 conversão mede **o mesmo tensor Python**, não certifica sozinha o decode iOS.
 Valide também embeddings de imagens reais no aparelho contra o backend antes de
 habilitar um step em produção. Imagens acima de 40 MP ou lado decodificado >6324

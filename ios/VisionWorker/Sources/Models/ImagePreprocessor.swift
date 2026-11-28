@@ -13,7 +13,7 @@ struct RGBImage: Sendable {
 /// Decoder differences (ImageIO/libjpeg) are checked separately by parity fixtures.
 enum ImagePreprocessor {
     static func decode(_ data: Data, metadata: ImageMetadata, draftSize: Int?) throws -> RGBImage {
-        guard metadata.width <= 40_000_000 / metadata.height else {
+        guard metadata.width > 0, metadata.height > 0, metadata.width <= 40_000_000 / metadata.height else {
             throw InferenceError(code: "image_too_large", message: "Inferência limitada a 40 megapixels.")
         }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw PipelineError.invalidImage }
@@ -24,37 +24,36 @@ enum ImagePreprocessor {
         }
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) else { throw PipelineError.invalidImage }
         let w = image.width, h = image.height
-        var rgb = [UInt8](repeating: 0, count: w * h * 3)
-        // Preserve encoded RGB samples, including colors under transparent alpha.
-        if image.bitsPerComponent == 8, image.colorSpace?.model == .rgb,
-           [24, 32].contains(image.bitsPerPixel), image.bitmapInfo.intersection(.byteOrderMask) != .byteOrder32Little,
-           let provider = image.dataProvider?.data, let bytes = CFDataGetBytePtr(provider) {
-            let stride = image.bitsPerPixel / 8
-            let alpha = image.alphaInfo
-            let first = [.first, .premultipliedFirst, .noneSkipFirst].contains(alpha)
-            let offset = first ? 1 : 0
-            for y in 0..<h { for x in 0..<w {
-                let index = y * image.bytesPerRow + x * stride
-                let a = stride == 4 ? bytes[index + (first ? 0 : 3)] : 255
-                for c in 0..<3 {
-                    let value = bytes[index + offset + c]
-                    if alpha == .premultipliedFirst || alpha == .premultipliedLast {
-                        rgb[(y * w + x) * 3 + c] = a > 0 ? UInt8(min(255, (Int(value) * 255 + Int(a) / 2) / Int(a))) : 0
-                    } else { rgb[(y * w + x) * 3 + c] = value }
-                }
-            }}
-        } else {
-            var rgba = [UInt8](repeating: 0, count: w * h * 4)
-            let success = rgba.withUnsafeMutableBytes { storage -> Bool in
-                guard let context = CGContext(data: storage.baseAddress, width: w, height: h, bitsPerComponent: 8,
-                    bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
-                context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
-                return true
-            }
-            guard success else { throw PipelineError.invalidImage }
-            for i in 0..<(w * h) { for c in 0..<3 { rgb[i * 3 + c] = rgba[i * 4 + c] } }
+        guard w > 0, h > 0, w <= 40_000_000 / h, max(w, h) <= 6_324 else {
+            throw InferenceError(code: "image_too_large", message: "Dimensões decodificadas excedem o orçamento de pré-processamento.")
         }
+        var rgb = [UInt8](repeating: 0, count: w * h * 3)
+        // Read encoded samples without a CGContext color-space conversion.
+        // Unsupported pixel representations fail open to the local Python worker.
+        let channels = image.bitsPerPixel / 8
+        let gray = image.colorSpace?.model == .monochrome
+        guard image.bitsPerComponent == 8,
+              (gray && [1, 2].contains(channels)) || (image.colorSpace?.model == .rgb && [3, 4].contains(channels)),
+              let provider = image.dataProvider?.data, CFDataGetLength(provider) >= image.bytesPerRow * h,
+              let bytes = CFDataGetBytePtr(provider) else {
+            throw InferenceError(code: "unsupported_pixel_format", message: "Inferência requer RGB/grayscale de 8 bits decodificado; use o backend local para este formato.")
+        }
+        let alpha = image.alphaInfo
+        let first = [CGImageAlphaInfo.first, .premultipliedFirst, .noneSkipFirst].contains(alpha)
+        let little = channels == 4 && image.bitmapInfo.intersection(.byteOrderMask) == .byteOrder32Little
+        let components = gray ? [first ? 1 : 0, first ? 1 : 0, first ? 1 : 0] :
+            (little ? (first ? [2, 1, 0] : [3, 2, 1]) : (first ? [1, 2, 3] : [0, 1, 2]))
+        let alphaIndex = little ? (first ? 3 : 0) : (first ? 0 : channels - 1)
+        let premultiplied = alpha == .premultipliedFirst || alpha == .premultipliedLast
+        for y in 0..<h { for x in 0..<w {
+            let index = y * image.bytesPerRow + x * channels
+            let a = bytes[index + alphaIndex]
+            for c in 0..<3 {
+                let value = bytes[index + components[c]]
+                rgb[(y * w + x) * 3 + c] = premultiplied ?
+                    (a > 0 ? UInt8(min(255, (Int(value) * 255 + Int(a) / 2) / Int(a))) : 0) : value
+            }
+        }}
         return orient(RGBImage(width: w, height: h, pixels: rgb), orientation: metadata.orientation)
     }
 

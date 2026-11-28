@@ -101,6 +101,7 @@ def convert_one(args, role):
     # Revoke an old certificate before touching any package or attempting parity.
     if manifest_path.exists():
         manifest_path.unlink()
+    (destination / "parity.json").write_text(json.dumps({"schema": 1, "role": role, "verified": False, "status": "in_progress"}))
     session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     input_name = session.get_inputs()[0].name
     if len(session.get_inputs()) != 1:
@@ -128,7 +129,15 @@ def convert_one(args, role):
         traced = trace_onnx(onnx_path, role, list(arrays[0].shape), arrays[0], output_index)
         with torch.no_grad():
             for array, (_, reference) in zip(arrays, references):
-                bridge_report.append(check_parity(reference, traced(torch.from_numpy(array)).numpy(), role))
+                actual = traced(torch.from_numpy(array)).numpy()
+                similarity = cosine(reference, actual)
+                error = float(np.max(np.abs(reference - actual)))
+                bridge_report.append({"cosine": similarity, "max_abs_error": error,
+                                      "passes_threshold": similarity >= .999 and (role != "danbooru" or error <= .001)})
+                if not bridge_report[-1]["passes_threshold"]:
+                    print(f"{role}: bridge cosine={similarity:.9f}; final Core ML parity is still REQUIRED", file=sys.stderr)
+        # Keep intermediate attention/quantized accumulations in FP32 as well as
+        # the input/output tensors: FP16 can overflow even with float32 I/O.
         converted = ct.convert(traced, source="pytorch", convert_to="mlprogram",
             inputs=[ct.TensorType(name="image_tensor", shape=arrays[0].shape, dtype=np.float32)],
             outputs=[ct.TensorType(name="result", dtype=np.float32)],
@@ -171,18 +180,44 @@ def main():
     parser.add_argument("--images", nargs="+", type=Path, required=True,
                         help="At least 3 representative images: include JPEG/PNG, orientation and non-square images")
     parser.add_argument("--verify-only", action="store_true", help="Verify prepared mlpackages on macOS")
+    parser.add_argument("--debug", action="store_true", help="Print conversion tracebacks")
     parser.add_argument("--compile", action="store_true", help="Also compile for the current macOS platform, not for deployment to iPhone")
     args = parser.parse_args()
     if len(args.images) < 3 or len(set(args.images)) < 3:
         parser.error("Supply at least 3 distinct representative images")
+    if len({sha256(path) for path in args.images}) < 3:
+        parser.error("Representative images must have distinct contents")
     if args.verify_only and platform.system() != "Darwin":
         parser.error("--verify-only requires macOS Core ML prediction")
+    # Isolate framework/graph caches per role; never accumulate multi-GB models
+    # in one Python process when converting the complete set.
+    if len(args.models) > 1:
+        import subprocess
+        ok = True
+        for role in args.models:
+            command = [sys.executable, str(Path(__file__).resolve()), "--models-root", str(args.models_root),
+                       "--output", str(args.output), "--models", role, "--images", *map(str, args.images)]
+            if args.verify_only:
+                command.append("--verify-only")
+            if args.compile:
+                command.append("--compile")
+            if args.debug:
+                command.append("--debug")
+            ok = subprocess.run(command, check=False).returncode == 0 and ok
+        return 0 if ok else 1
     ok = True
     for role in args.models:
         try:
             ok = convert_one(args, role) and ok
         except Exception as error:
             print(f"{role}: FAILED: {error}", file=sys.stderr)
+            if args.debug:
+                import traceback
+                traceback.print_exc()
+            destination = args.output / role
+            destination.mkdir(parents=True, exist_ok=True)
+            (destination / "manifest.json").unlink(missing_ok=True)
+            (destination / "parity.json").write_text(json.dumps({"schema": 1, "role": role, "verified": False, "error": str(error)}, indent=2) + "\n")
             ok = False
     return 0 if ok else 1
 

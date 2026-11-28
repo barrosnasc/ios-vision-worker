@@ -91,6 +91,12 @@ final class CoreMLPipelineTests: XCTestCase {
         XCTAssertEqual(result.image.inputBytes, png.count)
         XCTAssertGreaterThan(result.metrics.inferMS, 0)
         XCTAssertGreaterThan(result.metrics.loadMS, 0)
+        let selection = try PipelineSelection.parse(models: "siglip", steps: nil)
+        let calibrated = await worker.estimate(inputBytes: png.count, selection: selection)
+        let metadataOnly = await worker.estimate(inputBytes: png.count)
+        XCTAssertEqual(calibrated.samples, 1)
+        XCTAssertEqual(calibrated.stages?.inferMS, result.metrics.inferMS)
+        XCTAssertEqual(metadataOnly.samples, 0)
         let state = await worker.snapshot()
         XCTAssertEqual(state.activeModel, "siglip")
         XCTAssertEqual(state.recentAccesses.last?.executedModels, ["siglip"])
@@ -106,6 +112,53 @@ final class CoreMLPipelineTests: XCTestCase {
         let active = await runner.activeModel
         XCTAssertNil(active)
     }
+    func testMultipleModelsAndRatingOnlySelectionUseRealCoreML() async throws {
+        let runner = CoreMLRunner(directory: try fixtureDirectory(), resources: resources)
+        let pipeline = ImageIOPipeline(wasm: wasm(), inference: runner)
+        let all = try await pipeline.execute(imageData: png, waitMS: nil,
+            selection: PipelineSelection.parse(models: "siglip,dino,ccip,tagger", steps: nil))
+        let inference = try XCTUnwrap(all.inference)
+        XCTAssertEqual(Set(inference.embeddings.keys), Set(["siglip", "dino", "ccip"]))
+        XCTAssertEqual(inference.executedModels, ["siglip", "dino", "ccip", "danbooru"])
+        XCTAssertEqual(inference.tags?.count, 2)
+        XCTAssertEqual(inference.ratings?.count, 4)
+        let active = await runner.activeModel
+        XCTAssertEqual(active, "danbooru")
+        let ratingOnly = try await pipeline.execute(imageData: png, waitMS: nil,
+            selection: PipelineSelection.parse(models: "tagger", steps: "rating"))
+        XCTAssertNil(ratingOnly.inference?.tags)
+        XCTAssertEqual(ratingOnly.inference?.ratings?.count, 4)
+        await runner.releaseActiveModel()
+    }
+
+    func testMemoryPressureRejectsInferenceAndUnloadsSlot() async throws {
+        let sample = CoreMLResourceProbe()
+        let runner = CoreMLRunner(directory: try fixtureDirectory(), resources: { sample.read() })
+        let pipeline = ImageIOPipeline(wasm: wasm(), inference: runner)
+        let selection = try PipelineSelection.parse(models: "siglip", steps: nil)
+        _ = try await pipeline.execute(imageData: png, waitMS: nil, selection: selection)
+        sample.conserve()
+        do {
+            _ = try await pipeline.execute(imageData: png, waitMS: nil, selection: selection)
+            XCTFail("Pressure must reject the next inference")
+        } catch let failure as PipelineExecutionFailure {
+            XCTAssertEqual((failure.cause as? WorkerRejection)?.code, "conserving")
+        }
+        let active = await runner.activeModel
+        XCTAssertNil(active)
+    }
+
+    func testImageIODecodesRGBWithoutChangingEncodedSamples() async throws {
+        let directory = try fixtureDirectory()
+        let bytes = try Data(contentsOf: directory.appending(path: "rgb.png"))
+        let metadata = try await ImageIOPipeline(wasm: wasm()).execute(imageData: bytes).image
+        let decoded = try ImagePreprocessor.decode(bytes, metadata: metadata, draftSize: nil)
+        let expected = try JSONDecoder().decode([UInt8].self, from: Data(contentsOf: directory.appending(path: "rgb.json")))
+        XCTAssertEqual(decoded.pixels, expected)
+        XCTAssertEqual(decoded.width, 13)
+        XCTAssertEqual(decoded.height, 7)
+    }
+
     func testPillowLanczosPixelParity() throws {
         struct Case: Decodable { let width: Int; let height: Int; let outWidth: Int; let outHeight: Int; let pixels: [UInt8]; let expected: [UInt8] }
         let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: fixtureDirectory().appending(path: "resize.json")))
@@ -125,5 +178,14 @@ final class CoreMLPipelineTests: XCTestCase {
         let tensor = ImagePreprocessor.tensor(rgb, role: "siglip", size: 1)
         XCTAssertEqual(tensor[0], 1)
         XCTAssertEqual(tensor[2], -1)
+    }
+}
+
+private final class CoreMLResourceProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var low = false
+    func conserve() { lock.withLock { low = true } }
+    func read() -> ResourceSample {
+        lock.withLock { ResourceSample(thermal: low ? .serious : .nominal, availableMemoryBytes: 2_000_000_000) }
     }
 }

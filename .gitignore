@@ -15,3 +15,5 @@ ios/VisionWorker/Tests/Fixtures/*
 !ios/VisionWorker/Tests/Fixtures/.gitkeep
 *.mlpackage/
 *.mlmodelc/
+
+.venv-coreml/

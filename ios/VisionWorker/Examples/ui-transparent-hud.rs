@@ -154,7 +154,7 @@ fn render_layout(input: &str) -> String {
                 let request = job.field("request");
                 if !request.0.is_empty() && request.0 != "null" {
                     rows.push(row(
-                        &format!("REQ #{}", job.field("queue_order").text()),
+                        &format!("REQ #{} {}", job.field("queue_order").text(), selection_text(request)),
                         &format!(
                             "{} / {} B / wait {} ms",
                             request.field("content_type").text(),

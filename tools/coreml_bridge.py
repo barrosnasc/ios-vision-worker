@@ -1,7 +1,7 @@
 """ONNX -> Torch bridge additions for dynamically quantized SigLIP.
 
 Integer-valued float32 tensors retain ONNX quantization boundaries. Accumulation
-may differ from exact int32; both bridge and final Core ML must pass real parity.
+uses int32 chunks. The bridge is diagnostic; final Core ML must pass real parity.
 No weights are downloaded or substituted, and no quantization node is removed.
 """
 
@@ -22,12 +22,12 @@ def register_quantized_ops():
 
     class DynamicQuantize(nn.Module):
         def forward(self, x):
-            minimum = torch.minimum(torch.min(x), torch.zeros((), dtype=x.dtype))
-            maximum = torch.maximum(torch.max(x), torch.zeros((), dtype=x.dtype))
+            minimum = torch.minimum(torch.amin(x.flatten(), dim=0, keepdim=True), torch.tensor([0.], dtype=x.dtype))
+            maximum = torch.maximum(torch.amax(x.flatten(), dim=0, keepdim=True), torch.tensor([0.], dtype=x.dtype))
             scale = (maximum - minimum) / 255
-            scale = torch.where(scale == 0, torch.ones_like(scale), scale)
+            scale = torch.where(scale == 0, torch.tensor([1.], dtype=x.dtype), scale)
             zero = torch.clamp(torch.round(-minimum / scale), 0, 255)
-            return torch.clamp(torch.round(x / scale) + zero, 0, 255), scale, zero
+            return torch.clamp(torch.round(x / scale) + zero, 0, 255), scale.reshape(()), zero.reshape(())
 
     class Dequantize(nn.Module):
         def __init__(self, axis):
@@ -53,7 +53,15 @@ def register_quantized_ops():
                 a = a - a_zero.float()
             if b_zero is not None:
                 b = b - b_zero.float()
-            return torch.matmul(a, b)
+            # Each chunk sums at most 128 products of integer-valued floats
+            # bounded by 255*255: exactly representable in float32. Accumulate
+            # chunks in int32 before the graph's explicit Cast, avoiding float32
+            # loss of integer low bits in wide feed-forward projections.
+            total = None
+            for start in range(0, a.shape[-1], 128):
+                partial = torch.matmul(a[..., start:start + 128], b[..., start:start + 128, :]).to(torch.int32)
+                total = partial if total is None else total + partial
+            return total
 
     class IntegerConv(nn.Module):
         def __init__(self, attrs):

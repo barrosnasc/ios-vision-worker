@@ -92,7 +92,8 @@ struct ModelManifest: Codable, Sendable {
               size == ["siglip": 224, "dino": 672, "ccip": 384, "danbooru": 448][expected],
               !input.isEmpty, !output.isEmpty,
               let cosine = parityCosine, cosine.isFinite, cosine >= 0.999, cosine <= 1.000001,
-              role != "danbooru" || (!(labels?.isEmpty ?? true) && labels!.count <= 100_000) else {
+              role != "danbooru" || (!(labels?.isEmpty ?? true) && labels!.count <= 100_000 &&
+                Set(labels!.filter { $0.category == 9 }.map(\.name)) == Set(["general", "sensitive", "questionable", "explicit"])) else {
             throw InferenceError(code: "invalid_model_manifest", message: "Manifest inválido ou modelo sem paridade >=0.999: \(expected).")
         }
     }
