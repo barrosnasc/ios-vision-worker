@@ -95,7 +95,6 @@ final class AppState: ObservableObject {
         monitorTask?.cancel()
         monitorTask = nil
         layoutTask?.cancel()
-        layoutTask = nil
         if let listenerToStop { server.stop(generation: listenerToStop) }
         isWorkerActive = false
         listenerState = "stopped"
@@ -197,15 +196,21 @@ final class AppState: ObservableObject {
     }
 
     private func refreshOLEDLayout() {
-        layoutTask?.cancel()
         layoutGeneration &+= 1
-        guard let input = oledInput else { return }
-        let generation = layoutGeneration
+        // Coalesce rapid page/snapshot changes into the latest input. Keep at most
+        // one renderer call alive, even if a trusted module takes unusually long.
+        guard layoutTask == nil, oledInput != nil else { return }
         layoutTask = Task { [weak self, uiRenderer] in
-            // The renderer actor performs all file I/O, JSON/Wasm work off MainActor.
-            let layout = await uiRenderer.render(input)
-            guard !Task.isCancelled, self?.layoutGeneration == generation else { return }
-            self?.oledLayout = layout
+            defer { self?.layoutTask = nil }
+            while !Task.isCancelled {
+                guard let input = self?.oledInput, let generation = self?.layoutGeneration else { return }
+                // File I/O and JSON/Wasm work run on the renderer's actor.
+                let layout = await uiRenderer.render(input)
+                guard !Task.isCancelled, let self else { return }
+                guard self.layoutGeneration == generation else { continue }
+                self.oledLayout = layout
+                return
+            }
         }
     }
 }
