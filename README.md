@@ -574,6 +574,15 @@ compilação de macOS para iOS**. Copie o `.mlpackage`, compilado pelo iPhone no
 carregamento, ou um `.mlmodelc` produzido para iOS. A Apple documenta esse
 [ciclo de compilação](https://developer.apple.com/documentation/coreml/analyzing-a-core-ml-model-s-performance-in-xcode).
 
+Sem Mac local, execute **Actions → Certify production Core ML models** em
+`macos-15`. Informe a URL HTTPS e o SHA-256 de um manifest de entradas no formato
+documentado em `tools/fetch_coreml_inputs.py`. Cada entrada fixa o hash do ONNX,
+configuração/labels ou imagem; os caminhos começam em `models/` ou `images/`.
+O workflow converte os quatro modelos em jobs independentes e publica
+`coreml-certified-{role}` somente quando a previsão Core ML passa os limites.
+Os artefatos `parity-{role}` também registram falhas. As entradas e os pesos
+ficam fora do Git; nenhuma credencial ou URL pessoal é incorporada ao workflow.
+
 Perfis de entrada correspondentes ao Python:
 
 | Modelo | Entrada | Pré-processamento |
