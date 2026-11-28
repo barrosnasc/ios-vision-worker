@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -83,6 +84,19 @@ def validate_config() -> None:
     assert 1 <= info["WorkerPort"] <= 65535
     assert info["NSLocalNetworkUsageDescription"]
     assert info["CFBundlePackageType"] == "APPL"
+    settings = project["settings"]["base"]
+    assert info["CFBundleShortVersionString"] == "$(MARKETING_VERSION)"
+    assert info["CFBundleVersion"] == "$(CURRENT_PROJECT_VERSION)"
+    assert len(settings["MARKETING_VERSION"].split(".")) == 3
+    assert all(part.isdigit() for part in settings["MARKETING_VERSION"].split("."))
+    assert int(settings["CURRENT_PROJECT_VERSION"]) > 0
+    with (ROOT / "ios/VisionWorker/Examples/Cargo.toml").open("rb") as stream:
+        package = tomllib.load(stream)["package"]
+    with (ROOT / "ios/VisionWorker/Examples/Cargo.lock").open("rb") as stream:
+        packages = tomllib.load(stream)["package"]
+    locked = next(item for item in packages if item["name"] == package["name"])
+    assert package["version"] == locked["version"] == settings["MARKETING_VERSION"]
+    print(f"Versão sincronizada: {settings['MARKETING_VERSION']} ({settings['CURRENT_PROJECT_VERSION']})")
     print("Plist, contratos básicos da configuração e bash dos steps: OK")
 
 

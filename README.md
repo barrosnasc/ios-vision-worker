@@ -4,8 +4,15 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão 0.3.0 (12) acrescenta inferência Core ML sob demanda para SigLIP, DINO,
-CCIP e Danbooru; os pesos são instalados separadamente em Documents/models/.
+A versão **0.3.1 (13)** acrescenta o step stateless `thumbnail` JPEG XL ao
+pipeline com inferência Core ML sob demanda para SigLIP, DINO, CCIP e Danbooru;
+os pesos são instalados separadamente em Documents/models/.
+A versão e o build ficam em `MARKETING_VERSION` e `CURRENT_PROJECT_VERSION`
+no `project.yml`; o `Info.plist` referencia esses valores e o HUD lê o bundle
+resolvido. O módulo Rust acompanha a versão do app em `Cargo.toml`/`Cargo.lock`.
+`/health` não define uma versão independente do servidor. O workflow
+`Build unsigned iOS IPA` dispara com push na `main` (ou `workflow_dispatch`),
+sem exigir tags ou interpretar o número da versão como gatilho.
 
 Alvo de projeto: **iPhone 17, 512 GB, 8 GB de RAM, A19, no Brasil**. Deployment
 target **iOS 18.0** (também executa no iOS 26+). A compilação usa o SDK do Xcode
@@ -82,7 +89,8 @@ abre o Xcode. **Compilar para iOS e executar XCTest requerem o SDK Apple no macO
 o Linux pode gerar o projeto e validar sintaxe, sem compilar UIKit/Network/ImageIO.
 Referência: [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
-Para validar todos os Swift, os dois YAML, o plist e a sintaxe bash do workflow:
+Para validar todos os Swift, os dois YAML, o plist, a versão sincronizada e a
+sintaxe bash do workflow, use Python 3.11 ou posterior:
 
 ```bash
 python3 -m venv .venv
