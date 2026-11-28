@@ -118,6 +118,11 @@ reduz o brilho a no máximo 12%, desativa o bloqueio automático enquanto o HTTP
 estiver pronto e desloca o conteúdo suavemente a cada 30 segundos. Ao ir ao
 background, encerra o listener e restaura o brilho/bloqueio automático. O iOS
 pode suspender o processo; não há suporte a worker permanente em background.
+Ao parar o listener, os jobs já aceitos na fila são finalizados como
+`cancelled` e o job ativo recebe cancelamento cooperativo. A fila só libera o
+slot após o pipeline ativo sair; ao voltar ao primeiro plano, uma nova geração
+do listener reativa a admissão. Eventos atrasados do ciclo anterior são
+ignorados para evitar que uma transição rápida deixe o worker no estado errado.
 
 Troque o IP abaixo pelo exibido no iPhone. Para outra porta, altere `WorkerPort`
 em `Resources/Info.plist` e gere um novo build (padrão **8085**).
@@ -133,6 +138,11 @@ curl --fail-with-body --max-time 60 \
 
 `GET /health` retorna `status`, `state`, `thermal_state`, `available_memory_mb`,
 `queue_depth`, `active_model`, `completed_jobs`, `failed_jobs`, `estimated_ms`, `confidence` e `jobs`. O array `jobs` contém somente o job ativo e os aguardando, com `job_id`, `state`, `queue_wait_ms` e `queue_order` (`0` é o ativo).
+Os contadores incluem apenas jobs admitidos que terminam em `completed` ou
+`failed`. Recusas antes da admissão (por exemplo, fila cheia ou orçamento
+excedido) e jobs `cancelled` não contam como falha/conclusão. Uma falha depois
+da admissão, inclusive revalidação do orçamento ao sair da fila, conta como
+falha; somente jobs concluídos sem erro entram na EMA.
 `active_model` é sempre `null` nesta fase; a estimativa começa em `null` e usa EMA
 (alpha 0,2) do perfil do último job concluído nesta sessão. A memória é reportada em MiB, apesar do nome
 do campo exigido `available_memory_mb`; não representa RAM física total.

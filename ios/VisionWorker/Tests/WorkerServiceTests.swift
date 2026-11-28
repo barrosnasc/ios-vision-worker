@@ -37,11 +37,24 @@ private actor FailThenSuccessPipeline: ImagePipeline {
     func releaseFailure() { gate?.resume(); gate = nil }
 }
 
+private actor CancellationAwarePipeline: ImagePipeline {
+    private(set) var started: [UInt8] = []
+
+    func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput {
+        started.append(imageData[0])
+        if imageData[0] == 1 { try await Task.sleep(for: .seconds(30)) }
+        return PipelineOutput(image: ImageMetadata(width: 1, height: 1, format: "test", frameCount: 1),
+                              metadataMS: 1, wasm: WasmStepResult(engine: "native", status: "fallback"))
+    }
+}
+
 @MainActor
 final class WorkerServiceTests: XCTestCase {
     func testFIFOAndQueueCapacityDuringSuspendedExecution() async throws {
         let pipeline = GatedPipeline()
-        let service = WorkerService(pipeline: pipeline, maximumWaitingJobs: 1, sampleResources: {
+        let estimateFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: estimateFile) }
+        let service = WorkerService(pipeline: pipeline, estimator: DurationEstimator(file: estimateFile), maximumWaitingJobs: 1, sampleResources: {
             ResourceSample(thermal: .nominal, availableMemoryBytes: 2_048 * 1_048_576)
         })
         await service.setAccepting(true)
@@ -65,11 +78,14 @@ final class WorkerServiceTests: XCTestCase {
         let snapshot = await service.snapshot()
         XCTAssertEqual(started, [1, 2])
         XCTAssertEqual(snapshot.completedJobs, 2)
+        XCTAssertEqual(snapshot.failedJobs, 0, "Recusa por fila cheia não é job admitido")
         XCTAssertEqual(snapshot.state, .idle)
         XCTAssertNotNil(snapshot.estimatedMS)
         XCTAssertEqual(snapshot.recentAccesses.count, 2)
         XCTAssertEqual(snapshot.recentAccesses.last?.inputBytes, 1)
         XCTAssertEqual(snapshot.recentAccesses.last?.width, 1)
+        let estimate = await service.estimate(inputBytes: 1)
+        XCTAssertEqual(estimate.samples, 2)
     }
 
     func testQueuedJobRechecksBudgetAfterPrecedingMeasurement() async throws {
@@ -97,6 +113,11 @@ final class WorkerServiceTests: XCTestCase {
         }
         let started = await pipeline.started
         XCTAssertEqual(started, [1])
+        let snapshot = await service.snapshot()
+        XCTAssertEqual(snapshot.completedJobs, 1)
+        XCTAssertEqual(snapshot.failedJobs, 1, "Falha após admissão deve ser contada")
+        let estimate = await service.estimate(inputBytes: 1)
+        XCTAssertEqual(estimate.samples, 2, "A falha de orçamento não deve adicionar amostra EMA")
     }
 
     func testConservationRejectsBeforeExecution() async {
@@ -151,6 +172,58 @@ final class WorkerServiceTests: XCTestCase {
         let estimate = await service.estimate(inputBytes: 1)
         XCTAssertEqual(estimate.samples, 1, "Somente o job concluído entra na EMA")
         XCTAssertEqual(estimate.confidence, "heuristic")
+    }
+
+    func testBackgroundDeactivationCancelsAcceptedJobsAndIgnoresStaleLifecycleEvents() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pipeline = CancellationAwarePipeline()
+        let worker = WorkerService(pipeline: pipeline,
+                                  estimator: DurationEstimator(file: directory.appendingPathComponent("ema.json"))) {
+            ResourceSample(thermal: .nominal, availableMemoryBytes: 2_000_000_000)
+        }
+        await worker.setAccepting(true, generation: 10)
+        let ids = [UUID(), UUID(), UUID()]
+        let first = Task { try await worker.run(imageData: Data([1]), id: ids[0]) }
+        try await waitUntil { await pipeline.started == [1] }
+        let second = Task { try await worker.run(imageData: Data([2]), id: ids[1]) }
+        try await waitUntil { await worker.status(id: ids[1])?.state == .queued }
+        let third = Task { try await worker.run(imageData: Data([3]), id: ids[2]) }
+        try await waitUntil {
+            let snapshot = await worker.snapshot()
+            return snapshot.queueDepth == 2
+        }
+
+        await worker.setAccepting(false, generation: 11)
+        for job in [first, second, third] {
+            do { _ = try await job.value; XCTFail("Background deve cancelar o job admitido") }
+            catch {}
+        }
+        try await waitUntil { await worker.snapshot().state == .idle }
+        let cancelled = await worker.snapshot()
+        XCTAssertEqual(cancelled.queueDepth, 0)
+        XCTAssertEqual(cancelled.completedJobs, 0)
+        XCTAssertEqual(cancelled.failedJobs, 0)
+        let cancelledEstimate = await worker.estimate(inputBytes: 1)
+        XCTAssertEqual(cancelledEstimate.samples, 0)
+        let firstStatus = await worker.status(id: ids[0])
+        let secondStatus = await worker.status(id: ids[1])
+        let thirdStatus = await worker.status(id: ids[2])
+        XCTAssertEqual(firstStatus?.state, .cancelled)
+        XCTAssertEqual(secondStatus?.state, .cancelled)
+        XCTAssertEqual(thirdStatus?.state, .cancelled)
+
+        await worker.setAccepting(true, generation: 12)
+        await worker.setAccepting(false, generation: 11) // callback atrasado de lifecycle anterior
+        let recovered = try await worker.run(imageData: Data([4]))
+        XCTAssertEqual(recovered.image.width, 1)
+        let ready = await worker.snapshot()
+        XCTAssertEqual(ready.state, .idle)
+        XCTAssertEqual(ready.completedJobs, 1)
+        XCTAssertEqual(ready.failedJobs, 0)
+        let recoveredEstimate = await worker.estimate(inputBytes: 1)
+        XCTAssertEqual(recoveredEstimate.samples, 1)
     }
 
     private func waitUntil(_ predicate: () async -> Bool) async throws {

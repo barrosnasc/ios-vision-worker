@@ -39,6 +39,13 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   resultado e módulos Wasm), sem conteúdo de imagem. Desconexão/timeout cancela
   a Task da requisição e encaminha cancelamento cooperativo ao worker; a FIFO
   só avança depois da saída do pipeline ativo.
+- Ao parar o listener por background, remover jobs aceitos que aguardam e
+  sinalizar cancelamento cooperativo ao job ativo. Cancelamentos não incrementam
+  `completed_jobs`/`failed_jobs` nem a EMA. Contar centralmente somente os jobs
+  admitidos que terminem em `completed` ou `failed`; recusas antes da admissão
+  não entram nos contadores. Proteger start/stop com gerações para ignorar
+  callbacks atrasados quando o app alternar rapidamente entre background e
+  primeiro plano.
 - `Runtime/` interpreta validate.wasm via WasmKit, sem imports do host. Usar
   Documents antes do bundle e fallback nativo apenas para ausência de módulo.
   `X-Wasm-Wait-MS` ativa a etapa de teste `wait.wasm`, que importa

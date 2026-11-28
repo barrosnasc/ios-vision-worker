@@ -120,6 +120,7 @@ actor WorkerService {
     private let maximumRecentJobs = 64
     private var draining = false
     private var accepting = false
+    private var acceptingGeneration: UInt64 = 0
     private var completedJobs = 0
     private var failedJobs = 0
     private var lastEstimate: DurationEstimate?
@@ -143,14 +144,23 @@ actor WorkerService {
     }
 
     func setAccepting(_ enabled: Bool) {
+        acceptingGeneration &+= 1
+        setAccepting(enabled, generation: acceptingGeneration)
+    }
+
+    func setAccepting(_ enabled: Bool, generation: UInt64) {
+        guard generation >= acceptingGeneration else { return }
+        acceptingGeneration = generation
         accepting = enabled
         if !enabled {
             let abandoned = waiting
             waiting.removeAll()
             for job in abandoned {
-                finish(job, state: .failed, result: .failure(rejection(code: "worker_inactive")))
+                finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)))
             }
+            running?.task.cancel()
         }
+        refreshState()
     }
 
     func snapshot() async -> WorkerSnapshot {
@@ -206,6 +216,11 @@ actor WorkerService {
     }
 
     private func finish(_ job: Job, state: JobState, result: Result<JobResponse, Error>, trace: JobAccessTrace? = nil) {
+        switch state {
+        case .completed: completedJobs += 1
+        case .failed: failedJobs += 1
+        case .queued, .running, .cancelling, .cancelled: break
+        }
         if recent.count == maximumRecentJobs { recent.removeFirst() }
         recent.append(JobStatus(jobID: job.id, state: state))
         if recentAccesses.count == maximumRecentJobs { recentAccesses.removeFirst() }
@@ -322,7 +337,6 @@ actor WorkerService {
                 }
                 let estimate = estimator.estimate(job.key)
                 if job.waitMS == nil { lastEstimate = estimate }
-                completedJobs += 1
                 finish(job, state: .completed, result: .success(JobResponse(
                     jobID: job.id.uuidString, image: output.image,
                     metrics: JobMetrics(
@@ -337,7 +351,6 @@ actor WorkerService {
                 )), trace: accessTrace(job, state: .completed, result: output.wasm.status,
                                       image: output.image, wasm: output.wasm, durationMS: totalMS))
             } catch {
-                failedJobs += 1
                 finish(job, state: .failed, result: .failure(error),
                        trace: failureAccessTrace(job, error: error,
                                                  durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - start)))

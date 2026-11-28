@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 enum ServerStatus: Sendable {
-    case ready, stopped, failed(String)
+    case ready(UInt64), stopped(UInt64), failed(String, UInt64)
 }
 
 /// Estado mutável acessado somente em `queue`; callbacks externos são Sendable.
@@ -11,6 +11,7 @@ final class LocalHTTPServer: @unchecked Sendable {
     private let worker: WorkerService
     private let onStatus: @Sendable (ServerStatus) -> Void
     private var listener: NWListener?
+    private var listenerGeneration: UInt64?
     private var connections: [UUID: HTTPConnection] = [:]
     private var enabled = false
     private let maximumConnections = 12
@@ -20,10 +21,14 @@ final class LocalHTTPServer: @unchecked Sendable {
         self.onStatus = onStatus
     }
 
-    func start(port: UInt16) {
+    func start(port: UInt16, generation: UInt64) {
         queue.async { [self] in
-            guard !enabled else { return }
+            guard !enabled else {
+                if listenerGeneration == generation { onStatus(.ready(generation)) }
+                return
+            }
             enabled = true
+            listenerGeneration = generation
             do {
                 guard let endpointPort = NWEndpoint.Port(rawValue: port), port != 0 else {
                     throw HTTPFailure(status: 500, code: "invalid_port", message: "Porta inválida.")
@@ -32,12 +37,13 @@ final class LocalHTTPServer: @unchecked Sendable {
                 // Bonjour também permite a descoberta e a autorização de rede local.
                 newListener.service = NWListener.Service(name: "VisionWorker", type: "_visionworker._tcp")
                 newListener.stateUpdateHandler = { [weak self, weak newListener] state in
-                    guard let self, let newListener, self.listener === newListener else { return }
+                    guard let self, let newListener, self.listener === newListener,
+                          self.listenerGeneration == generation else { return }
                     switch state {
-                    case .ready: self.onStatus(.ready)
+                    case .ready: self.onStatus(.ready(generation))
                     case .failed(let error):
                         self.stopOnQueue()
-                        self.onStatus(.failed(error.localizedDescription))
+                        self.onStatus(.failed(error.localizedDescription, generation))
                     default: break
                     }
                 }
@@ -48,20 +54,23 @@ final class LocalHTTPServer: @unchecked Sendable {
                 newListener.start(queue: queue)
             } catch {
                 enabled = false
-                onStatus(.failed(error.localizedDescription))
+                listenerGeneration = nil
+                onStatus(.failed(error.localizedDescription, generation))
             }
         }
     }
 
-    func stop() {
+    func stop(generation: UInt64) {
         queue.async { [self] in
+            guard listenerGeneration == generation else { return }
             stopOnQueue()
-            onStatus(.stopped)
+            onStatus(.stopped(generation))
         }
     }
 
     private func stopOnQueue() {
         enabled = false
+        listenerGeneration = nil
         listener?.stateUpdateHandler = nil
         listener?.cancel()
         listener = nil

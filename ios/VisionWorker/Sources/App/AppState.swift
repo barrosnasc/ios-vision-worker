@@ -17,6 +17,8 @@ final class AppState: ObservableObject {
     private var monitorTask: Task<Void, Never>?
     private var displayGuardTask: Task<Void, Never>?
     private var foreground = false
+    private var lifecycleGeneration: UInt64 = 0
+    private var listenerGeneration: UInt64?
 
     func cancelRunningJob() {
         guard let id = snapshot?.jobs.first(where: { $0.state == .running || $0.state == .cancelling })?.jobID else { return }
@@ -38,9 +40,12 @@ final class AppState: ObservableObject {
     func start() {
         guard !foreground else { return }
         foreground = true
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
+        listenerGeneration = generation
         serverMessage = "Iniciando…"
         listenerState = "starting"
-        server.start(port: port)
+        server.start(port: port, generation: generation)
         displayGuardTask = Task { [weak self] in
             while !Task.isCancelled {
                 if self?.isWorkerActive == true {
@@ -67,38 +72,49 @@ final class AppState: ObservableObject {
         }
     }
 
-    func stop() {
+    func stop() async {
+        guard foreground || listenerGeneration != nil else { return }
         foreground = false
+        let listenerToStop = listenerGeneration
+        listenerGeneration = nil
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
         monitorTask?.cancel()
         monitorTask = nil
         displayGuardTask?.cancel()
         displayGuardTask = nil
-        server.stop()
-        Task { await worker.setAccepting(false) }
+        if let listenerToStop { server.stop(generation: listenerToStop) }
         isWorkerActive = false
         listenerState = "stopped"
         oledLayout = nil
         serverMessage = "Pausado"
         restoreDisplay()
+        await worker.setAccepting(false, generation: generation)
     }
 
     private func handle(_ status: ServerStatus) async {
         switch status {
-        case .ready:
-            guard foreground else { return }
-            await worker.setAccepting(true)
-            // Uma ida ao background pode acontecer durante o await.
-            guard foreground else { await worker.setAccepting(false); return }
+        case .ready(let generation):
+            guard foreground, lifecycleGeneration == generation,
+                  listenerGeneration == generation else { return }
+            await worker.setAccepting(true, generation: generation)
+            // Ignora o callback se background/foreground mudou durante o await.
+            guard foreground, lifecycleGeneration == generation,
+                  listenerGeneration == generation else { return }
             isWorkerActive = true
             listenerState = "ready"
             serverMessage = "HTTP ativo"
             if originalBrightness == nil { originalBrightness = UIScreen.main.brightness }
             UIScreen.main.brightness = min(UIScreen.main.brightness, 0.12)
             UIApplication.shared.isIdleTimerDisabled = true
-        case .stopped, .failed:
-            await worker.setAccepting(false)
+        case .stopped(let listener), .failed(_, let listener):
+            guard foreground, lifecycleGeneration == listener,
+                  listenerGeneration == listener else { return }
+            listenerGeneration = nil
+            lifecycleGeneration &+= 1
+            let generation = lifecycleGeneration
             isWorkerActive = false
-            if case .failed(let message) = status {
+            if case .failed(let message, _) = status {
                 listenerState = "failed"
                 serverMessage = "Erro: \(message)"
             } else {
@@ -106,6 +122,7 @@ final class AppState: ObservableObject {
                 serverMessage = "Pausado"
             }
             restoreDisplay()
+            await worker.setAccepting(false, generation: generation)
         }
     }
 

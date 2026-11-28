@@ -12,7 +12,7 @@ struct VisionWorkerApp: App {
                 .task { if scenePhase == .active { appState.start() } }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { appState.start() }
-                    else if phase == .background { appState.stop() }
+                    else if phase == .background { Task { await appState.stop() } }
                 }
         }
     }
