@@ -4,7 +4,7 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão 0.3.0 (10) acrescenta inferência Core ML sob demanda para SigLIP, DINO,
+A versão 0.3.0 (11) acrescenta inferência Core ML sob demanda para SigLIP, DINO,
 CCIP e Danbooru; os pesos são instalados separadamente em Documents/models/.
 
 Alvo de projeto: **iPhone 17, 512 GB, 8 GB de RAM, A19, no Brasil**. Deployment

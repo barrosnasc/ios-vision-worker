@@ -52,7 +52,7 @@ struct OLEDStatusView: View {
         VStack(alignment: .leading, spacing: 5) {
             if let input = appState.oledInput {
                 Text(HUDPresentation.availability(input))
-                    .font(.title2.weight(.semibold))
+                    .font(.largeTitle.monospaced().weight(.light))
                     .foregroundStyle(input.state == "conserving" || input.listenerState == "failed" ? Color(white: 0.94) : Color(white: 0.85))
                 if let active = input.activeJob {
                     Text(active.state == "cancelling" ? "Cancelamento solicitado · aguardando saída" :
@@ -62,7 +62,7 @@ struct OLEDStatusView: View {
                 Text("Slot: \(input.activeModel?.uppercased() ?? "vazio") · Fila: \(input.queueDepth) aguardando")
                     .font(.callout).monospacedDigit()
                 if input.hudReason.isEmpty == false { Text("HUD nativo · \(input.hudReason)").font(.footnote).foregroundStyle(Color(white: 0.62)) }
-            } else { Text("INICIANDO").font(.title2.weight(.semibold)) }
+            } else { Text("INICIANDO").font(.largeTitle.monospaced().weight(.light)) }
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 5)
@@ -120,7 +120,7 @@ struct OLEDStatusView: View {
     private func customLayout(_ layout: OLEDLayout) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             // Page numbers and IDs are not the primary operational headline.
-            if let title = layout.title { Text(title).font(.footnote.weight(.medium)).foregroundStyle(Color(white: 0.62)) }
+            if let title = layout.title { Text(title).font(.caption).tracking(3).foregroundStyle(Color(white: 0.62)) }
             ForEach(Array((layout.sections ?? [OLEDSection(title: "", rows: layout.rows)]).enumerated()), id: \.offset) { _, section in
                 VStack(alignment: .leading, spacing: 9) {
                     if !section.title.isEmpty { Text(section.title).font(.subheadline.weight(.medium)).foregroundStyle(Color(white: 0.66)) }
