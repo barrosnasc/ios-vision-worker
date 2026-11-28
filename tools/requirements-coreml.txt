@@ -1,0 +1,10 @@
+# Python 3.11 recommended. macOS is required for Core ML prediction/parity.
+coremltools==8.3.0
+onnx==1.17.0
+onnxruntime==1.20.1
+onnxsim==0.4.36
+onnx2torch==1.5.15
+torch==2.5.1
+torchvision==0.20.1
+numpy==1.26.4
+Pillow==11.1.0

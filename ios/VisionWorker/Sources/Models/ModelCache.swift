@@ -1,6 +1,6 @@
 import Foundation
 
-/// Contrato para a próxima fase: a implementação deve liberar o slot antes da troca.
+/// One actual Core ML slot; release it before switching model identities.
 protocol ModelCache: Sendable {
     var activeModel: String? { get async }
     func releaseActiveModel() async

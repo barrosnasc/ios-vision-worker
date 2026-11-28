@@ -10,7 +10,7 @@ extensão. Na conta gratuita há **3 apps ativos** (incluindo AltStore), até
 **10 App IDs registrados em 7 dias**, e renovação da assinatura a cada 7 dias.
 Não confundir o limite de apps ativos com o de App IDs.
 
-A Fase 2 acrescenta estimativas persistentes, análise de metadados e validação modular Wasm ao worker
+A fase atual acrescenta Core ML sob demanda a estimativas persistentes, análise de metadados e validação modular Wasm do worker
 ImageIO. O build resolve WasmKit pelo SwiftPM via XcodeGen no runner macos-15.
 Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 
@@ -29,7 +29,8 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 - `HTTP/`: `NWListener`, HTTP/1.1 mínimo, limites de conexões/corpo/cabeçalhos,
   timeouts e roteamento, sem trabalho pesado na fila de rede.
 - `Pipeline/`: execução fora da main thread. ImageIO lê metadados sem
-  decodificar o bitmap. Aceleração futura: ImageIO, vImage e Metal atrás de
+  decodificar o bitmap no modo sem seleção. Inferência explícita decodifica/preprocessa
+  em fila utility isolada. Aceleração futura: ImageIO, vImage e Metal atrás de
   interfaces isoladas. Medir duração real e atualizar EMA para `estimated_ms`.
 - `Worker/DurationEstimator.swift` mantém a EMA de decode/load/infer/total
   por pipeline, modelo e faixa de bytes. Persistir atomicamente em Application
@@ -76,7 +77,19 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 - `Models/`: contrato de cache com **1 slot ativo**; liberar explicitamente o
   modelo anterior antes de carregar outro. Teto de planejamento de **~4,5 GB
   de RAM para o processo inteiro**, sujeito ao limite real imposto pelo iOS.
-  Nunca interpretar esse teto como memória garantida. Fase 2 não carrega modelos.
+  Nunca interpretar esse teto como memória garantida. CoreMLRunner carrega
+  Documents/models/{siglip,dino,ccip,danbooru}/model.mlpackage ou model.mlmodelc,
+  com manifest certificado por paridade ONNX/Core ML >=0,999. Não substituir pesos
+  nem inventar inferência. Prefixo/tagger aliases e steps vêm da query HTTP, corpo
+  é imagem crua. Seguir exatamente o perfil Python (DINO 672, WD14 BGR/NHWC,
+  JPEG draft, Lanczos, EXIF, vetores L2 768d). Qwen/Reranker ficam locais.
+  Aviso de memória, background e conservação invalidam/liberam o slot; uma
+  prediction síncrona não é interrompida à força. Não liberar FIFO antes de sair.
+  Publicar active_model real, pedido e modelos executados; não guardar vetores no
+  histórico. EMA coreml-v1 é isolada por seleção de steps e faixa de bytes.
+  Testes usam modelo gerado apenas no bundle XCTest, nunca no app principal.
+  Paridade dos tensores não substitui comparar imagens no iPhone: ImageIO/Pillow
+  podem diferir no decode. Não afirmar paridade de produção sem medições reais.
 - `UI/`: fundo preto; abrir/retornar ao primeiro plano mantém o brilho normal
   do iOS e `isSleepMode = false`. O botão nativo **Sleep**, acessível nos layouts
   nativo e Wasm, salva o brilho atual e ativa manualmente o teto OLED <=12%

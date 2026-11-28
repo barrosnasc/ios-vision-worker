@@ -18,6 +18,9 @@ struct VisionWorkerApp: App {
                         if phase == .background { Task { await appState.stop() } }
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    appState.releaseModels()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
                     appState.restoreDisplay()
                 }

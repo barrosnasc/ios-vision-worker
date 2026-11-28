@@ -1,9 +1,11 @@
 # ios-vision-worker
 
-Na Fase 2, o app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
+O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
+A versão 0.3.0 (9) acrescenta inferência Core ML sob demanda para SigLIP, DINO,
+CCIP e Danbooru; os pesos são instalados separadamente em Documents/models/.
 
 Alvo de projeto: **iPhone 17, 512 GB, 8 GB de RAM, A19, no Brasil**. Deployment
 target **iOS 18.0** (também executa no iOS 26+). A compilação usa o SDK do Xcode
@@ -22,7 +24,7 @@ ios/VisionWorker/
     HTTP/                         NWListener, parser HTTP e IP local
     Pipeline/                     ImageIO fora da main thread
     Runtime/                      ABI Wasm de pipeline e renderização OLED
-    Models/                       contrato de cache de 1 slot; vazio nesta fase
+    Models/                       runner Core ML e cache de 1 slot
     UI/                           OLEDStatusView
   Tests/                          conservação, FIFO, ImageIO, EMA, orçamento e UI Wasm
   Examples/                       módulos Rust sem WASI: analyze.wasm e ui.wasm
@@ -157,7 +159,7 @@ Os contadores incluem apenas jobs admitidos que terminam em `completed` ou
 excedido) e jobs `cancelled` não contam como falha/conclusão. Uma falha depois
 da admissão, inclusive revalidação do orçamento ao sair da fila, conta como
 falha; somente jobs concluídos sem erro entram na EMA.
-`active_model` é sempre `null` nesta fase; a estimativa começa em `null` e usa EMA
+`active_model` identifica o modelo realmente carregado no slot Core ML (ou `null`); a estimativa começa em `null` e usa EMA
 (alpha 0,2) do perfil do último job concluído nesta sessão. A memória é reportada em MiB, apesar do nome
 do campo exigido `available_memory_mb`; não representa RAM física total.
 
@@ -167,8 +169,9 @@ Responde HTTP 200 após concluir o job, com `job_id`, `image` (`width`, `height`
 `format` como UTI, `frame_count`, `orientation`, `input_bytes`, `has_alpha`, `bit_depth`), `request`, `metrics` (`input_bytes`, `queue_wait_ms`,
 `metadata_ms`, `decode_ms`, `load_ms`, `infer_ms`, `execution_ms`, `total_ms`),
 `estimated_ms`, `confidence` e `wasm`. O relógio monotônico mede a leitura
-ImageIO em `decode_ms` (metadados, sem materializar o bitmap). Carga de modelo
-e inferência consomem zero nesta fase. O tempo total inclui fila e execução.
+ImageIO em `metadata_ms`; `decode_ms` inclui metadados e o pré-processamento
+quando há inferência. `load_ms` e `infer_ms` medem trabalho Core ML real; no
+modo de metadados são zero. O tempo total inclui fila e execução.
 
 ### Estimar e aplicar um orçamento
 
@@ -487,3 +490,162 @@ cancelamento cooperativo. O slot FIFO só avança quando o pipeline ativo termin
 Cancelamentos não afetam contadores concluídos/falhos nem a EMA. Não há retry
 automático nem idempotência nesta fase. Use apenas em LAN confiável: não há
 autenticação/TLS neste esqueleto e o listener não deve ser exposto à internet.
+
+
+## Core ML: modelos opcionais e contrato ComfyEmbeddings
+
+Sem `models`/`steps`, o endpoint preserva o pipeline de metadados/Wasm e não
+materializa o bitmap. Com seleção, executa todos os steps no mesmo job FIFO:
+
+```bash
+curl --fail-with-body --max-time 60 -H 'Content-Type: image/jpeg' \
+  --data-binary @foto.jpg \
+  'http://192.168.1.50:8085/pipelines/run?models=siglip,dino,ccip,tagger&steps=siglip,dino,ccip,tags,rating'
+curl --json '{"input_bytes":524288,"steps":["siglip","dino"]}' \
+  http://192.168.1.50:8085/pipelines/estimate
+```
+
+`models` e `steps` são parâmetros de query separados por vírgula, enquanto o corpo
+continua sendo a imagem crua. Aceita aliases `tagger`/`danbooru` (tags + rating)
+e `tagging` (tags). `steps` explícitos restringem a execução: `models=tagger&steps=rating`
+executa uma inferência Danbooru e só retorna ratings. Duplicatas são removidas;
+steps desconhecidos, Qwen e Reranker recebem 400. Estes dois últimos permanecem locais.
+
+Além de `image`, `request`, métricas e `wasm`, a resposta inclui:
+
+```json
+{
+  "embeddings": {
+    "siglip": {"model":"siglip-base-patch16-224","vector":[0.01]},
+    "dino": {"model":"dinov2-base","vector":[0.01]},
+    "ccip": {"model":"ccip-caformer_b36-24","vector":[0.01]}
+  },
+  "tags": [{"name":"blue_hair","confidence":0.91,"kind":"general","source":"danbooru"}],
+  "ratings": [{"name":"general","score":0.98}],
+  "executed_models": ["siglip","dino","ccip","danbooru"]
+}
+```
+
+Os vetores acima estão abreviados: cada embedding real tem **768 valores finitos
+normalizados em L2**. `tags` e `ratings` só existem quando solicitados. Danbooru
+usa thresholds 0,35 geral e 0,85 personagens, limite 35, underscores preservados,
+ordem decrescente estável e categorias general/artist/copyright/character/meta;
+ratings são os scores de categoria 9, sem aplicar outro sigmoid. Os valores são
+os defaults atuais do backend Python; customizações de thresholds não são
+negociadas por este contrato. Os metadados preservam dimensões brutas, UTI,
+orientação EXIF, frames e bytes originais. O tensor usa o primeiro frame com EXIF
+aplicado, como o Python. Histórico nunca guarda imagem, vetores nem scores completos.
+
+### Conversão e paridade
+
+O conversor usa **os mesmos ONNX locais**, sem baixar/substituir pesos. O
+`coremltools` moderno não importa ONNX diretamente: usamos ONNX especializado em
+batch 1 → onnx2torch/TorchScript → ML Program Core ML float32. Para SigLIP
+quantizado, a ponte mantém as operações de quantização dinâmica; diferenças
+numéricas precisam passar pelo teste, não são presumidas equivalentes.
+Veja a [API oficial de conversão](https://apple.github.io/coremltools/docs/source/coremltools.converters.convert.html).
+
+Em macOS com Python 3.11 (o passo de previsão/paridade requer Core ML da Apple):
+
+```bash
+python3.11 -m venv .venv-coreml
+.venv-coreml/bin/pip install -r tools/requirements-coreml.txt
+.venv-coreml/bin/python tools/convert_models_coreml.py \
+  --models-root /caminho/para/comfy_embeddings/priv/data/models \
+  --models siglip dino ccip danbooru \
+  --images foto.jpg orientada.jpg desenho.png \
+  --output build/coreml-models
+```
+
+Use pelo menos três imagens representativas, incluindo JPEG, PNG, orientação e
+proporções variadas. Não use somente ruído para certificar modelos de produção.
+O script compara cada saída da ponte e cada previsão Core ML com ONNX Runtime:
+cosseno **>=0,999** para cada imagem e, no Danbooru, erro absoluto máximo <=0,001.
+Gera `parity.json` com hashes ONNX/imagens e medições. Só gera `manifest.json`
+instalável depois de passar a paridade Core ML real. Um erro invalida a
+certificação anterior, retorna código não zero e deixa o modelo indisponível.
+No Linux com os wheels suportados é possível preparar pacotes, mas eles ficam
+**não verificados**, sem manifest; termine em macOS repetindo o comando com
+`--verify-only`. Operadores/versões de ONNX não suportados falham explicitamente.
+A opção `--compile` também gera `.mlmodelc` para o Mac atual; **não copie essa
+compilação de macOS para iOS**. Copie o `.mlpackage`, compilado pelo iPhone no
+carregamento, ou um `.mlmodelc` produzido para iOS. A Apple documenta esse
+[ciclo de compilação](https://developer.apple.com/documentation/coreml/analyzing-a-core-ml-model-s-performance-in-xcode).
+
+Perfis de entrada correspondentes ao Python:
+
+| Modelo | Entrada | Pré-processamento |
+| --- | --- | --- |
+| SigLIP | 1×3×224×224 NCHW | RGB, Lanczos, /255, mean/std 0,5 |
+| DINOv2 | 1×3×672×672 NCHW | RGB, Lanczos, ImageNet mean/std; primeiros 768 valores da última saída |
+| CCIP | 1×3×384×384 NCHW | RGB, Lanczos, mean/std CLIP do backend |
+| Danbooru | 1×448×448×3 NHWC | JPEG draft 2/4/8, EXIF, quadrado branco central, Lanczos, BGR 0–255 |
+
+O host implementa Lanczos-3 antialias com arredondamento inteiro de 22 bits por
+passagem e testes contra pixels Pillow. Decodificadores ImageIO e Pillow/libjpeg
+podem divergir em JPEG, perfis ICC, CMYK e alpha premultiplicado: a paridade de
+conversão mede **o mesmo tensor Python**, não certifica sozinha o decode iOS.
+Valide também embeddings de imagens reais no aparelho contra o backend antes de
+habilitar um step em produção. Imagens acima de 40 MP ou lado decodificado >6324
+são recusadas na inferência para limitar memória; metadados continuam disponíveis.
+
+### Copiar e ativar
+
+Copie cada pasta completa pelo app Arquivos para **No Meu iPhone → Vision Worker**:
+
+```text
+models/
+  siglip/manifest.json
+  siglip/model.mlpackage/...
+  dino/manifest.json
+  dino/model.mlpackage/...
+  ccip/manifest.json
+  ccip/model.mlpackage/...
+  danbooru/manifest.json       # inclui labels/categorias do selected_tags.csv
+  danbooru/model.mlpackage/...
+```
+
+Pacotes são diretórios: transfira um ZIP, extraia em Arquivos e mova `models`
+para o Documents do app. Pare o app antes de substituir pesos/manifest de um
+modelo em cache. O runner usa um único slot, libera o anterior antes da troca,
+compila/carrega fora da main thread e publica `active_model` real. Background,
+aviso de memória ou conservação liberam o cache; uma previsão já iniciada termina
+antes de liberar a FIFO. O teto de planejamento de 4,5 GB não garante RAM.
+
+Modelo ausente retorna **503 `model_missing`** + `Retry-After`; manifest sem
+paridade ou tensor/saída incompatível retorna 422. Metadados já lidos e o motivo
+ficam no histórico. Nenhum embedding de fallback é inventado, e o job seguinte
+continua normalmente. `request.models`/`request.steps`, `executed_models`, tipo,
+bytes, dimensões, estado e duração aparecem no HTTP e nos painéis Dados/Fila;
+`active_model` também segue para o HUD Wasm. `avg_ms` (últimos 64 sucessos sem
+wait), EMA por perfil/steps e a série de ocupação/latência alimentam o painel Uso
+já existente. Ocupação mede a FIFO, não CPU/GPU.
+
+No ambiente que inicia ComfyEmbeddings, habilite apenas steps já validados:
+
+```bash
+export VISION_WORKER_BASE_URL=http://192.168.1.50:8085
+export VISION_WORKER_STEPS=siglip,dino,ccip,tags,rating
+export VISION_WORKER_AUXILIARY_TIMEOUT_MS=2000
+```
+
+Reinicie ComfyEmbeddings para reler `runtime.exs`. A allowlist vazia mantém tudo
+local; o cliente é fail-open em erro/timeout/fila ocupada. Ajuste o orçamento
+auxiliar após medir os tempos reais (carga fria pode exceder 2 s); o HTTP do
+telefone mantém seu timeout máximo de 60 s. Qwen/Reranker não são encaminhados.
+
+### Testes Core ML
+
+O CI gera um **modelo minúsculo apenas para testes**, mede sua paridade com
+ONNX Runtime no Mac e o inclui somente no bundle XCTest. O teste iOS executa
+`MLModel.prediction`, valida envelope, métricas, descarregamento, metadados/HUD
+e recuperação após modelo ausente. Isso não certifica os pesos de produção.
+Para preparar os mesmos fixtures em macOS antes de `xcodebuild test`:
+
+```bash
+.venv-coreml/bin/python tools/test_coreml_tools.py
+.venv-coreml/bin/python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
+```
+
+Pacotes, fixtures, ONNX, relatórios locais e pesos não entram no Git nem no IPA
+principal. O build sem modelos continua utilizável para metadados/Wasm.

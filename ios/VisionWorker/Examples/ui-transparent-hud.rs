@@ -112,6 +112,14 @@ fn flags_text(flags: Json<'_>) -> String {
     }
 }
 
+fn selection_text(request: Json<'_>) -> String {
+    let models = request.field("models").items().map(Json::text).collect::<Vec<_>>().join("+");
+    let steps = request.field("steps").items().map(Json::text).collect::<Vec<_>>().join("+");
+    if steps.is_empty() {
+        format!("{} / {}", request.field("mode").text(), request.field("analysis_module").text())
+    } else { format!("M {models} / S {steps}") }
+}
+
 fn render_layout(input: &str) -> String {
     let json = Json(input);
     let state = json.field("state").text();
@@ -168,7 +176,7 @@ fn render_layout(input: &str) -> String {
                         "WORKER",
                         &[
                             row("WAITING", &json.field("queue_depth").text(), tone),
-                            row("ACTIVE", &active_text(json), "normal"),
+                            row("ACTIVE / MODEL", &format!("{} / {}", active_text(json), json.field("active_model").text()), "normal"),
                         ],
                     ),
                     section("ORDER / ID | STATE / WAIT", &rows),
@@ -211,11 +219,7 @@ fn render_layout(input: &str) -> String {
                                     "normal",
                                 ),
                                 row(
-                                    &format!(
-                                        "{} / {}",
-                                        request.field("mode").text(),
-                                        request.field("analysis_module").text()
-                                    ),
+                                    &selection_text(request),
                                     &format!(
                                         "wait {} / budget {} ms",
                                         request.field("wait_ms").text(),
@@ -275,7 +279,7 @@ fn render_layout(input: &str) -> String {
                                     ),
                                     "normal",
                                 ),
-                                row("FLAGS", &flags_text(analysis.field("flags")), "muted"),
+                                row("FLAGS / CORE ML", &format!("{} / {}", flags_text(analysis.field("flags")), access.field("executed_models").items().map(Json::text).collect::<Vec<_>>().join("+")), "muted"),
                             ],
                         ),
                         section(
@@ -510,7 +514,7 @@ fn render_layout(input: &str) -> String {
                         &[
                             row("HTTP", &json.field("listener_state").text(), tone),
                             row("WAITING", &json.field("queue_depth").text(), tone),
-                            row("ACTIVE", &active_text(json), "normal"),
+                            row("ACTIVE / MODEL", &format!("{} / {}", active_text(json), json.field("active_model").text()), "normal"),
                         ],
                     ),
                     section(
@@ -579,6 +583,16 @@ mod tests {
         }
         assert_eq!(output.matches("\"label\"").count(), 8);
         assert_eq!(output.matches("\"rows\"").count(), 4);
+    }
+
+    #[test]
+    fn coreml_request_execution_and_active_slot_are_visible() {
+        let output = render_layout(r#"{"ui_page":"metadata","recent_accesses":[{"job_id":"real","request":{"models":["siglip","danbooru"],"steps":["siglip","rating"]},"executed_models":["siglip","danbooru"]}]}"#);
+        assert!(output.contains("M siglip+danbooru / S siglip+rating"));
+        assert!(output.contains("siglip+danbooru"));
+        assert_eq!(output.matches("\"label\"").count(), 8);
+        let overview = render_layout(r#"{"active_model":"dino","state":"busy"}"#);
+        assert!(overview.contains("dino"));
     }
 
     #[test]

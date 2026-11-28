@@ -5,6 +5,7 @@ struct HTTPRequest: Sendable {
     let path: String
     let headers: [String: String]
     let body: Data
+    var query: [String: String] = [:]
 }
 
 struct HTTPFailure: Error, Sendable {
@@ -80,7 +81,7 @@ struct HTTPRequestParser {
     static let maximumHeaderBytes = 16 * 1_024
     static let maximumBodyBytes = 12 * 1_024 * 1_024
     private var buffer = Data()
-    private var head: (method: String, path: String, headers: [String: String], length: Int)?
+    private var head: (method: String, path: String, headers: [String: String], length: Int, query: [String: String])?
     private(set) var expectsContinue = false
 
     mutating func append(_ bytes: Data) throws -> HTTPRequest? {
@@ -132,15 +133,22 @@ struct HTTPRequestParser {
             guard length <= Self.maximumBodyBytes else {
                 throw HTTPFailure(status: 413, code: "body_too_large", message: "Limite de imagem: 12 MiB.")
             }
+            let target = String(requestLine[1])
+            guard let components = URLComponents(string: "http://localhost" + target), components.fragment == nil else { throw malformed() }
+            var query: [String: String] = [:]
+            for item in components.queryItems ?? [] {
+                guard query[item.name] == nil else { throw malformed() }
+                query[item.name] = item.value ?? ""
+            }
             let path = String(requestLine[1].split(separator: "?", maxSplits: 1)[0])
-            head = (method, path, headers, length)
+            head = (method, path, headers, length, query)
             // Normalizar índices de Data antes de receber novos fragmentos.
             buffer = Data(buffer[boundary.upperBound...])
         }
         guard let head else { return nil }
         guard buffer.count <= head.length else { throw malformed() }
         guard buffer.count == head.length else { return nil }
-        return HTTPRequest(method: head.method, path: head.path, headers: head.headers, body: buffer)
+        return HTTPRequest(method: head.method, path: head.path, headers: head.headers, body: buffer, query: head.query)
     }
 
     private static func isToken(_ byte: UInt8) -> Bool {

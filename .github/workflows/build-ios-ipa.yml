@@ -69,6 +69,17 @@ jobs:
           scripts/build-wasm.sh "$GITHUB_WORKSPACE/build/wasm"
           cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
 
+      - name: Set up Python for measured Core ML test fixtures
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generate and verify test-only Core ML model against ONNX Runtime
+        run: |
+          python -m pip install coremltools==8.3.0 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.1.0
+          python tools/test_coreml_tools.py
+          python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
+
       - name: Generate Xcode project
         run: xcodegen generate --spec ios/VisionWorker/project.yml
 

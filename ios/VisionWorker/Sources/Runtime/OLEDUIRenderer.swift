@@ -47,19 +47,21 @@ struct OLEDUIInput: Codable, Sendable {
         let request: JobRequestSummary?
         let image: ImageMetadata?
         let analysis: MetadataAnalysis?
+        let executedModels: [String]
         enum CodingKeys: String, CodingKey {
             case jobID = "job_id", inputBytes = "input_bytes", width, height, state, result, request, image, analysis
-            case wasmModules = "wasm_modules", wasmStatus = "wasm_status", durationMS = "duration_ms"
+            case wasmModules = "wasm_modules", wasmStatus = "wasm_status", durationMS = "duration_ms", executedModels = "executed_models"
         }
 
         init(_ trace: JobAccessTrace) {
             jobID = trace.jobID; inputBytes = trace.inputBytes; width = trace.width; height = trace.height
             state = trace.state.rawValue; result = trace.result; wasmModules = trace.wasmModules
             wasmStatus = trace.wasmStatus; durationMS = trace.durationMS
-            request = trace.request; image = trace.image; analysis = trace.analysis
+            request = trace.request; image = trace.image; analysis = trace.analysis; executedModels = trace.executedModels
         }
     }
 
+    let activeModel: String?
     let state: String
     let ipv4: String
     let port: UInt16
@@ -88,6 +90,7 @@ struct OLEDUIInput: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case avgMS = "avg_ms", latencySamples = "latency_samples", usageSeries = "usage_series"
+        case activeModel = "active_model"
         case state, ipv4, port, jobs, confidence, endpoint, interface, recentAccesses = "recent_accesses"
         case thermalState = "thermal_state", availableMemoryMB = "available_memory_mb"
         case queueDepth = "queue_depth", activeJob = "active_job", completedJobs = "completed_jobs"
@@ -101,6 +104,7 @@ struct OLEDUIInput: Codable, Sendable {
 
     init(snapshot: WorkerSnapshot, ipv4: String, port: UInt16, listenerState: String, sleepMode: Bool = false,
          appVersion: String = "—", serverMessage: String = "—", page: OLEDPage = .overview, accessPage: Int = 0) {
+        activeModel = snapshot.activeModel
         state = snapshot.state.rawValue
         self.ipv4 = ipv4
         self.port = port

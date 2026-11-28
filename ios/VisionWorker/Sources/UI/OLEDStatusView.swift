@@ -112,6 +112,7 @@ struct OLEDStatusView: View {
                 line("Endpoint", input.endpoint)
             }
             nativeSection("WORKER / FIFO") {
+                line("Modelo", input.activeModel ?? "nenhum")
                 line("HTTP", input.listenerState)
                 line("Aguardando", String(input.queueDepth))
                 line("Job ativo", input.activeJob.map { "\($0.jobID) / \($0.state)" } ?? "nenhum")
@@ -128,6 +129,7 @@ struct OLEDStatusView: View {
                     line("\(job.queueOrder) / \(job.jobID)", job.state)
                     line("Tempo na fila", String(format: "%.1f ms", job.queueWaitMS))
                     if let request = job.request {
+                        line("Steps", request.steps.joined(separator: "+"))
                         line("Pedido", "\(request.contentType) / \(request.inputBytes) B / wait \(request.waitMS.map(String.init) ?? "—") ms")
                     }
                 }
@@ -148,6 +150,8 @@ struct OLEDStatusView: View {
             if let access = input.recentAccesses.reversed().dropFirst(input.accessPage).first {
                 nativeSection("JOB / \(access.jobID)") {
                     line("Pedido", access.request?.mode ?? "—")
+                    line("Models / steps", "\(access.request?.models.joined(separator: "+") ?? "—") / \(access.request?.steps.joined(separator: "+") ?? "—")")
+                    line("Core ML executado", access.executedModels.joined(separator: "+"))
                     line("Tipo / bytes", "\(access.request?.contentType ?? "—") / \(access.inputBytes) B")
                     line("Espera / orçamento", "\(access.request?.waitMS.map(String.init) ?? "—") / \(access.request?.maxBudgetMS.map { String(format: "%.1f", $0) } ?? "—") ms")
                     line("Módulo solicitado", access.request?.analysisModule ?? "—")

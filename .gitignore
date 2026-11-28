@@ -10,3 +10,8 @@ __pycache__/
 ios/VisionWorker/Examples/target/
 ios/VisionWorker/Resources/analyze.wasm
 .venv-wasm/
+
+ios/VisionWorker/Tests/Fixtures/*
+!ios/VisionWorker/Tests/Fixtures/.gitkeep
+*.mlpackage/
+*.mlmodelc/

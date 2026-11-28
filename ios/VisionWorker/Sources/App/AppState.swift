@@ -29,6 +29,8 @@ final class AppState: ObservableObject {
     private let writeBrightness: @MainActor (CGFloat) -> Void
     private let setIdleTimerDisabled: @MainActor (Bool) -> Void
 
+    func releaseModels() { Task { await worker.releaseModels() } }
+
     func cancelRunningJob() {
         guard let id = snapshot?.jobs.first(where: { $0.state == .running || $0.state == .cancelling })?.jobID else { return }
         Task { _ = await worker.cancel(id: id) }

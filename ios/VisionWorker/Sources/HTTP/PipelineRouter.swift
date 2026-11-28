@@ -8,12 +8,16 @@ enum PipelineRouter {
         case ("GET", "/pipelines/jobs"):
             return .json(await worker.activeJobs())
         case ("POST", "/pipelines/estimate"):
-            struct Input: Decodable { let input_bytes: Int }
+            struct Input: Decodable { let input_bytes: Int; var models: [String]?; var steps: [String]? }
             guard let input = try? JSONDecoder().decode(Input.self, from: request.body),
                   (1...HTTPRequestParser.maximumBodyBytes).contains(input.input_bytes) else {
                 return .failure(400, code: "invalid_input_bytes", message: "Informe input_bytes entre 1 e 12 MiB.")
             }
-            return .json(await worker.estimate(inputBytes: input.input_bytes))
+            do {
+                let selection = try PipelineSelection.parse(models: input.models?.joined(separator: ","), steps: input.steps?.joined(separator: ","))
+                return .json(await worker.estimate(inputBytes: input.input_bytes, selection: selection))
+            } catch let error as InferenceError { return .failure(error.status, code: error.code, message: error.message) }
+            catch { return .failure(400, code: "invalid_selection", message: "Seleção inválida.") }
         case ("POST", "/pipelines/run"):
             let contentType = request.headers["content-type"]?.lowercased() ?? ""
             guard contentType.hasPrefix("image/") || contentType == "application/octet-stream" else {
@@ -46,7 +50,10 @@ enum PipelineRouter {
                 waitMS = ms
             }
             do {
-                return .json(try await worker.run(imageData: request.body, maxBudgetMS: budget, id: id, waitMS: waitMS, contentType: contentType))
+                let selection = try PipelineSelection.parse(models: request.query["models"], steps: request.query["steps"])
+                return .json(try await worker.run(imageData: request.body, maxBudgetMS: budget, id: id, waitMS: waitMS, contentType: contentType, selection: selection))
+            } catch let error as InferenceError {
+                return .failure(error.status, code: error.code, message: error.message, retryAfter: error.status == 503 ? 2 : nil)
             } catch JobControlError.duplicateID {
                 return .failure(409, code: "duplicate_job_id", message: "Já existe um job com esse ID.")
             } catch JobControlError.cancelled(let id) {

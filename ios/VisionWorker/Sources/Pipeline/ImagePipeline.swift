@@ -21,19 +21,26 @@ struct PipelineExecutionFailure: Error {
     let cause: any Error
     let image: ImageMetadata
     let wasm: WasmStepResult
+    var executedModels: [String] = []
 }
 
 struct PipelineOutput: Sendable {
     let image: ImageMetadata
     let metadataMS: Double
     let wasm: WasmStepResult
+    var inference: InferenceResult? = nil
 }
 
 protocol ImagePipeline: Sendable {
     func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput
+    func execute(imageData: Data, waitMS: UInt32?, selection: PipelineSelection) async throws -> PipelineOutput
 }
 
 extension ImagePipeline {
+    func execute(imageData: Data, waitMS: UInt32?, selection: PipelineSelection) async throws -> PipelineOutput {
+        guard selection.isEmpty else { throw InferenceError(code: "inference_unavailable", message: "Pipeline sem runner Core ML.", status: 503) }
+        return try await execute(imageData: imageData, waitMS: waitMS)
+    }
     func execute(imageData: Data) async throws -> PipelineOutput {
         try await execute(imageData: imageData, waitMS: nil)
     }
@@ -46,10 +53,17 @@ enum PipelineError: Error {
 struct ImageIOPipeline: ImagePipeline {
     private let queue = DispatchQueue(label: "br.com.visionworker.imageio", qos: .utility)
     let wasm: any WasmRuntime
+    let inference: (any ImageInference)?
 
-    init(wasm: any WasmRuntime = MetadataWasmRuntime()) { self.wasm = wasm }
+    init(wasm: any WasmRuntime = MetadataWasmRuntime(), inference: (any ImageInference)? = nil) {
+        self.wasm = wasm; self.inference = inference
+    }
 
     func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput {
+        try await execute(imageData: imageData, waitMS: waitMS, selection: .metadata)
+    }
+
+    func execute(imageData: Data, waitMS: UInt32?, selection: PipelineSelection) async throws -> PipelineOutput {
         try Task.checkCancellation()
         let (metadata, milliseconds): (ImageMetadata, Double) = try await withCheckedThrowingContinuation {
             continuation in
@@ -87,8 +101,17 @@ struct ImageIOPipeline: ImagePipeline {
         }
         try Task.checkCancellation()
         do {
-            return PipelineOutput(image: metadata, metadataMS: milliseconds,
-                                  wasm: try await wasm.processMetadata(metadata, waitMS: waitMS))
+            let wasmResult = try await wasm.processMetadata(metadata, waitMS: waitMS)
+            do {
+                var output = PipelineOutput(image: metadata, metadataMS: milliseconds, wasm: wasmResult)
+                if !selection.isEmpty {
+                    guard let inference else { throw InferenceError(code: "inference_unavailable", message: "Runner Core ML ausente.", status: 503) }
+                    output.inference = try await inference.run(imageData: imageData, metadata: metadata, selection: selection)
+                }
+                return output
+            } catch let failure as InferenceExecutionFailure {
+                throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: wasmResult, executedModels: failure.executedModels)
+            } catch { throw PipelineExecutionFailure(cause: error, image: metadata, wasm: wasmResult) }
         } catch let failure as WasmExecutionFailure {
             throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: failure.result)
         }
