@@ -17,10 +17,18 @@ struct WorkerSnapshot: Codable, Sendable {
     var avgMS: Double? = nil
     var latencySamples: Int = 0
     var usageSeries: [UsagePoint] = []
+    var modelObservation: ModelObservation = ModelObservation()
+    var cancelledJobs: Int = 0
+    var rejectedJobs: Int = 0
+    var estimateProfile: String? = nil
 
     // O contrato HTTP exige active_model e estimated_ms mesmo quando nulos.
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(modelObservation, forKey: .modelObservation)
+        try container.encode(cancelledJobs, forKey: .cancelledJobs)
+        try container.encode(rejectedJobs, forKey: .rejectedJobs)
+        try container.encodeIfPresent(estimateProfile, forKey: .estimateProfile)
         try container.encode(avgMS, forKey: .avgMS)
         try container.encode(latencySamples, forKey: .latencySamples)
         try container.encode(usageSeries, forKey: .usageSeries)
@@ -111,8 +119,8 @@ struct JobAccessTrace: Codable, Sendable {
     let inputBytes: Int
     let width: Int?
     let height: Int?
-    let state: JobState
-    let result: String
+    var state: JobState
+    var result: String
     let wasmModules: [String]
     let wasmStatus: String?
     let durationMS: Double
@@ -121,10 +129,23 @@ struct JobAccessTrace: Codable, Sendable {
     var analysis: MetadataAnalysis? = nil
     var executedModels: [String] = []
 
+    var queueWaitMS: Double? = nil
+    var decodeMS: Double? = nil
+    var loadMS: Double? = nil
+    var inferMS: Double? = nil
+    var cacheEvents: [SlotAccess]? = nil
+    var profile: String? = nil
+
     enum CodingKeys: String, CodingKey {
+        case queueWaitMS = "queue_wait_ms", decodeMS = "decode_ms", loadMS = "load_ms", inferMS = "infer_ms"
+        case cacheEvents = "cache_events", profile
         case jobID = "job_id", inputBytes = "input_bytes", width, height, state, result, request, image, analysis
         case wasmModules = "wasm_modules", wasmStatus = "wasm_status", durationMS = "duration_ms", executedModels = "executed_models"
     }
+}
+
+extension JobAccessTrace {
+    func cancelled() -> Self { var copy = self; copy.state = .cancelled; copy.result = "cancelled"; return copy }
 }
 
 enum JobControlError: Error {
@@ -160,6 +181,9 @@ actor WorkerService {
     private var acceptingGeneration: UInt64 = 0
     private var completedJobs = 0
     private var failedJobs = 0
+    private var cancelledJobs = 0
+    private var rejectedJobs = 0
+    private var lastEstimateProfile: String?
     private var lastEstimate: DurationEstimate?
     private var telemetry = WorkerTelemetry()
     private var estimator: DurationEstimator
@@ -210,18 +234,21 @@ actor WorkerService {
 
     func snapshot() async -> WorkerSnapshot {
         // Não fazer await entre a amostragem e a leitura dos campos mutáveis.
-        let model = await cache.activeModel
+        var observation = await cache.observation
         let sample = refreshState()
         if machine.state == .conserving { Task { await cache.releaseActiveModel() } }
         let jobs = activeJobs()
+        if running == nil { observation.phase = .idle; observation.requestedModel = nil }
         telemetry.sample(now: DispatchTime.now().uptimeNanoseconds, memoryMB: sample.availableMemoryMB, queueDepth: waiting.count)
         return WorkerSnapshot(
             status: accepting ? "ok" : "unavailable", state: machine.state,
             thermalState: sample.thermal, availableMemoryMB: sample.availableMemoryMB,
-            queueDepth: waiting.count, activeModel: model,
+            queueDepth: waiting.count, activeModel: observation.activeModel,
             completedJobs: completedJobs, failedJobs: failedJobs, estimatedMS: lastEstimate?.estimatedMS,
             confidence: lastEstimate?.confidence, jobs: jobs, recentAccesses: recentAccesses,
-            avgMS: telemetry.avgMS, latencySamples: telemetry.latencySamples, usageSeries: telemetry.points
+            avgMS: telemetry.avgMS, latencySamples: telemetry.latencySamples, usageSeries: telemetry.points,
+            modelObservation: observation, cancelledJobs: cancelledJobs, rejectedJobs: rejectedJobs,
+            estimateProfile: lastEstimateProfile
         )
     }
 
@@ -274,13 +301,15 @@ actor WorkerService {
         switch state {
         case .completed: completedJobs += 1
         case .failed: failedJobs += 1
-        case .queued, .running, .cancelling, .cancelled: break
+        case .cancelled: cancelledJobs += 1
+        case .queued, .running, .cancelling: break
         }
         if recent.count == maximumRecentJobs { recent.removeFirst() }
         var reason: String?
         if case .failure(let rejection as WorkerRejection) = result { reason = rejection.code }
+        let duration = Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt)
         let access = trace ?? accessTrace(job, state: state, result: reason,
-            durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt))
+            durationMS: duration, queueWaitMS: duration)
         recent.append(JobStatus(jobID: job.id, state: state, request: job.request, access: access))
         if recentAccesses.count == maximumRecentJobs { recentAccesses.removeFirst() }
         recentAccesses.append(access)
@@ -290,25 +319,31 @@ actor WorkerService {
     private func accessTrace(_ job: Job, state: JobState, result: String? = nil,
                              image: ImageMetadata? = nil, wasm: WasmStepResult? = nil,
                              wasmModules: [String]? = nil, wasmStatus: String? = nil,
-                             durationMS: Double = 0, executedModels: [String] = []) -> JobAccessTrace {
+                             durationMS: Double = 0, executedModels: [String] = [],
+                             summary: InferenceSummary? = nil, metadataMS: Double? = nil,
+                             queueWaitMS: Double? = nil) -> JobAccessTrace {
         JobAccessTrace(jobID: job.id.uuidString, inputBytes: job.data.count,
                        width: image?.width, height: image?.height, state: state,
                        result: result ?? state.rawValue, wasmModules: wasm?.modules ?? wasmModules ?? [],
                        wasmStatus: wasm?.status ?? wasmStatus, durationMS: durationMS,
-                       request: job.request, image: image, analysis: wasm?.analysis, executedModels: executedModels)
+                       request: job.request, image: image, analysis: wasm?.analysis, executedModels: executedModels,
+                       queueWaitMS: queueWaitMS, decodeMS: metadataMS.map { $0 + (summary?.decodeMS ?? 0) },
+                       loadMS: summary?.loadMS, inferMS: summary?.inferMS, cacheEvents: summary?.cacheEvents,
+                       profile: job.selection.isEmpty ? "metadata" : job.selection.profile)
     }
 
-    private func failureAccessTrace(_ job: Job, error: Error, durationMS: Double) -> JobAccessTrace {
+    private func failureAccessTrace(_ job: Job, error: Error, durationMS: Double, queueWaitMS: Double? = nil) -> JobAccessTrace {
         if let failure = error as? PipelineExecutionFailure {
             return accessTrace(job, state: .failed, result: (failure.cause as? InferenceError)?.code ?? (failure.cause as? WorkerRejection)?.code ?? failure.wasm.status,
-                               image: failure.image, wasm: failure.wasm, durationMS: durationMS, executedModels: failure.executedModels)
+                               image: failure.image, wasm: failure.wasm, durationMS: durationMS, executedModels: failure.executedModels,
+                               summary: failure.inferenceSummary, metadataMS: failure.metadataMS, queueWaitMS: queueWaitMS)
         }
         if let failure = error as? WasmExecutionFailure {
             return accessTrace(job, state: .failed, result: failure.result.status,
-                               wasm: failure.result, durationMS: durationMS)
+                               wasm: failure.result, durationMS: durationMS, queueWaitMS: queueWaitMS)
         }
         return accessTrace(job, state: .failed, result: error is PipelineError ? "invalid_image" : "failed",
-                           durationMS: durationMS)
+                           durationMS: durationMS, queueWaitMS: queueWaitMS)
     }
 
     private func checkBudget(_ budget: Double?, key: EstimateKey, waitMS: UInt32?) throws {
@@ -325,14 +360,18 @@ actor WorkerService {
         contentType: String = "application/octet-stream", selection: PipelineSelection = .metadata
     ) async throws -> JobResponse {
         try Task.checkCancellation()
-        guard status(id: id) == nil else { throw JobControlError.duplicateID }
-        refreshState()
-        guard accepting else { throw rejection(code: "worker_inactive") }
-        guard machine.state != .conserving else { throw rejection(code: "conserving") }
-        guard waiting.count < maximumWaitingJobs else { throw rejection(code: "queue_full") }
-
         let key = estimateKey(inputBytes: imageData.count, selection: selection)
-        try checkBudget(maxBudgetMS, key: key, waitMS: waitMS)
+        do {
+            guard status(id: id) == nil else { throw JobControlError.duplicateID }
+            refreshState()
+            guard accepting else { throw rejection(code: "worker_inactive") }
+            guard machine.state != .conserving else { throw rejection(code: "conserving") }
+            guard waiting.count < maximumWaitingJobs else { throw rejection(code: "queue_full") }
+            try checkBudget(maxBudgetMS, key: key, waitMS: waitMS)
+        } catch {
+            rejectedJobs += 1 // Only worker admission attempts; HTTP parsing is not a job.
+            throw error
+        }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 if Task.isCancelled {
@@ -382,20 +421,24 @@ actor WorkerService {
             telemetry.setBusy(true, now: start)
             running = (job.id, job.request, Self.milliseconds(start - job.submittedAt), task)
             let result = await task.result
+            let queueWaitMS = Self.milliseconds(start - job.submittedAt)
             telemetry.setBusy(false, now: DispatchTime.now().uptimeNanoseconds)
             running = nil
             if task.isCancelled {
-                let image: ImageMetadata?
-                let wasm: WasmStepResult?
+                let trace: JobAccessTrace
                 switch result {
-                case .success(let output): image = output.image; wasm = output.wasm
-                case .failure(let failure as PipelineExecutionFailure): image = failure.image; wasm = failure.wasm
-                case .failure(let failure as WasmExecutionFailure): image = nil; wasm = failure.result
-                case .failure: image = nil; wasm = nil
+                case .success(let output):
+                    trace = accessTrace(job, state: .cancelled, result: "cancelled", image: output.image, wasm: output.wasm,
+                        durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt),
+                        executedModels: output.inference?.executedModels ?? [], summary: output.inference?.summary ?? InferenceSummary(),
+                        metadataMS: output.metadataMS, queueWaitMS: queueWaitMS)
+                case .failure(let error):
+                    var partial = failureAccessTrace(job, error: error,
+                        durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt), queueWaitMS: queueWaitMS)
+                    partial = partial.cancelled()
+                    trace = partial
                 }
-                finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)),
-                       trace: accessTrace(job, state: .cancelled, result: "cancelled", image: image, wasm: wasm,
-                                          durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt)))
+                finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)), trace: trace)
                 continue
             }
             do {
@@ -410,7 +453,10 @@ actor WorkerService {
                     telemetry.recordLatency(totalMS)
                 }
                 let estimate = estimator.estimate(job.key)
-                if job.waitMS == nil { lastEstimate = estimate }
+                if job.waitMS == nil {
+                    lastEstimate = estimate
+                    lastEstimateProfile = (job.selection.isEmpty ? "metadata" : job.selection.profile) + " / faixa " + String(job.key.inputBucket + 1)
+                }
                 finish(job, state: .completed, result: .success(JobResponse(
                     jobID: job.id.uuidString, image: output.image,
                     metrics: JobMetrics(
@@ -426,12 +472,13 @@ actor WorkerService {
                     ratings: output.inference?.ratings, executedModels: output.inference?.executedModels ?? []
                 )), trace: accessTrace(job, state: .completed, result: output.wasm.status,
                                       image: output.image, wasm: output.wasm, durationMS: totalMS,
-                                      executedModels: output.inference?.executedModels ?? []))
+                                      executedModels: output.inference?.executedModels ?? [], summary: output.inference?.summary ?? InferenceSummary(),
+                                      metadataMS: output.metadataMS, queueWaitMS: queueWaitMS))
             } catch {
                 let cause = (error as? PipelineExecutionFailure)?.cause ?? (error as? WasmExecutionFailure)?.cause ?? error
                 finish(job, state: .failed, result: .failure(cause),
                        trace: failureAccessTrace(job, error: error,
-                                                 durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt)))
+                                                 durationMS: Self.milliseconds(DispatchTime.now().uptimeNanoseconds - job.submittedAt), queueWaitMS: queueWaitMS))
             }
         }
         draining = false

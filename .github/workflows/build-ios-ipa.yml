@@ -68,6 +68,7 @@ jobs:
           rustup override set 1.96.0
           scripts/build-wasm.sh "$GITHUB_WORKSPACE/build/wasm"
           cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
+          cp build/wasm/ui.wasm ios/VisionWorker/Resources/ui.wasm
 
       - name: Set up Python for measured Core ML test fixtures
         uses: actions/setup-python@v5

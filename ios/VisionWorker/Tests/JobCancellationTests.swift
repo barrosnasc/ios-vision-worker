@@ -91,6 +91,8 @@ final class JobCancellationTests: XCTestCase {
         XCTAssertEqual(snapshot.queueDepth, 0)
         XCTAssertEqual(snapshot.completedJobs, 1)
         XCTAssertEqual(snapshot.failedJobs, 0)
+        XCTAssertEqual(snapshot.cancelledJobs, 2)
+        XCTAssertEqual(snapshot.rejectedJobs, 1)
         XCTAssertEqual(started, [0, 2])
         XCTAssertEqual(estimate.samples, 1)
     }

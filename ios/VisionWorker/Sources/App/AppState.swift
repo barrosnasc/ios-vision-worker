@@ -12,6 +12,8 @@ final class AppState: ObservableObject {
     @Published private(set) var isSleepMode = false
     @Published private(set) var uiPage: OLEDPage = .overview
     @Published private(set) var accessPage = 0
+    @Published private(set) var hudDiagnostics = HUDDiagnostics()
+    private var accessCursor = AccessCursor()
     let port: UInt16
     let appVersion: String
 
@@ -81,7 +83,7 @@ final class AppState: ObservableObject {
                     self.accessPage = min(self.accessPage, self.maximumAccessPage)
                     self.refreshOLEDLayout()
                 }
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(snapshot.state == .busy ? 500 : 2000)) } catch { return }
             }
         }
     }
@@ -173,19 +175,23 @@ final class AppState: ObservableObject {
         writeBrightness(min(readBrightness(), 0.12))
     }
 
-    var maximumAccessPage: Int { max(0, (min(snapshot?.recentAccesses.count ?? 0, 8) - 1) / (uiPage == .metadata ? 1 : 4)) }
+    var visibleAccesses: [JobAccessTrace] { accessCursor.window(snapshot?.recentAccesses ?? []) }
+
+    var maximumAccessPage: Int { max(0, (visibleAccesses.count - 1) / (uiPage == .metadata ? 1 : 4)) }
 
     var oledInput: OLEDUIInput? {
         snapshot.map {
             OLEDUIInput(snapshot: $0, ipv4: localIP, port: port, listenerState: listenerState,
                         sleepMode: isSleepMode, appVersion: appVersion, serverMessage: serverMessage,
-                        page: uiPage, accessPage: accessPage)
+                        page: uiPage, accessPage: accessPage, accessWindow: visibleAccesses, diagnostics: hudDiagnostics)
         }
     }
 
     func selectPage(_ page: OLEDPage) {
         guard page != uiPage else { return }
         uiPage = page
+        accessCursor.followLatest()
+        if page == .metadata { accessCursor.pin(snapshot?.recentAccesses ?? []) }
         accessPage = 0
         refreshOLEDLayout()
     }
@@ -193,6 +199,8 @@ final class AppState: ObservableObject {
     func selectAccessPage(_ page: Int) {
         let selected = min(max(0, page), maximumAccessPage)
         guard selected != accessPage else { return }
+        if selected > 0 && accessCursor.ids == nil { accessCursor.pin(snapshot?.recentAccesses ?? []) }
+        if selected == 0 && uiPage == .accesses { accessCursor.followLatest() }
         accessPage = selected
         refreshOLEDLayout()
     }
@@ -207,10 +215,11 @@ final class AppState: ObservableObject {
             while !Task.isCancelled {
                 guard let input = self?.oledInput, let generation = self?.layoutGeneration else { return }
                 // File I/O and JSON/Wasm work run on the renderer's actor.
-                let layout = await uiRenderer.render(input)
+                let rendered = await uiRenderer.renderDetailed(input)
                 guard !Task.isCancelled, let self else { return }
                 guard self.layoutGeneration == generation else { continue }
-                self.oledLayout = layout
+                self.oledLayout = rendered.layout
+                self.hudDiagnostics = rendered.diagnostics
                 return
             }
         }

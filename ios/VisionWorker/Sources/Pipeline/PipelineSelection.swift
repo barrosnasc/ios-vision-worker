@@ -62,6 +62,7 @@ struct ImageRating: Codable, Sendable {
 struct InferenceExecutionFailure: Error {
     let cause: any Error
     let executedModels: [String]
+    var summary: InferenceSummary? = nil
 }
 
 struct InferenceResult: Sendable {
@@ -72,6 +73,10 @@ struct InferenceResult: Sendable {
     var decodeMS: Double = 0
     var loadMS: Double = 0
     var inferMS: Double = 0
+    var cacheEvents: [SlotAccess] = []
+    var summary: InferenceSummary {
+        InferenceSummary(decodeMS: decodeMS, loadMS: loadMS, inferMS: inferMS, cacheEvents: cacheEvents)
+    }
 }
 
 struct ModelManifest: Codable, Sendable {

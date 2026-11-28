@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 @_spi(Fuzzing) import WasmKit
 
 enum OLEDPage: String, CaseIterable, Hashable, Sendable {
@@ -45,10 +46,18 @@ struct OLEDUIInput: Codable, Sendable {
         let wasmStatus: String?
         let durationMS: Double
         let request: JobRequestSummary?
-        let image: ImageMetadata?
-        let analysis: MetadataAnalysis?
+        var image: ImageMetadata?
+        var analysis: MetadataAnalysis?
         let executedModels: [String]
+        var queueWaitMS: Double? = nil
+        var decodeMS: Double? = nil
+        var loadMS: Double? = nil
+        var inferMS: Double? = nil
+        var cacheEvents: [SlotAccess]? = nil
+        var profile: String? = nil
         enum CodingKeys: String, CodingKey {
+            case queueWaitMS = "queue_wait_ms", decodeMS = "decode_ms", loadMS = "load_ms", inferMS = "infer_ms"
+            case cacheEvents = "cache_events", profile
             case jobID = "job_id", inputBytes = "input_bytes", width, height, state, result, request, image, analysis
             case wasmModules = "wasm_modules", wasmStatus = "wasm_status", durationMS = "duration_ms", executedModels = "executed_models"
         }
@@ -58,6 +67,8 @@ struct OLEDUIInput: Codable, Sendable {
             state = trace.state.rawValue; result = trace.result; wasmModules = trace.wasmModules
             wasmStatus = trace.wasmStatus; durationMS = trace.durationMS
             request = trace.request; image = trace.image; analysis = trace.analysis; executedModels = trace.executedModels
+            queueWaitMS = trace.queueWaitMS; decodeMS = trace.decodeMS; loadMS = trace.loadMS; inferMS = trace.inferMS
+            cacheEvents = trace.cacheEvents; profile = trace.profile
         }
     }
 
@@ -88,7 +99,19 @@ struct OLEDUIInput: Codable, Sendable {
     let latencySamples: Int
     let usageSeries: [UsagePoint]
 
+    var modelObservation: ModelObservation = ModelObservation()
+    var cancelledJobs: Int = 0
+    var rejectedJobs: Int = 0
+    var estimateProfile: String? = nil
+    var latestAccess: Access? = nil
+    var hudSource: String = "nativo"
+    var hudHash: String = "—"
+    var hudReason: String = ""
+
     enum CodingKeys: String, CodingKey {
+        case modelObservation = "model_observation", cancelledJobs = "cancelled_jobs", rejectedJobs = "rejected_jobs"
+        case estimateProfile = "estimate_profile", latestAccess = "latest_access"
+        case hudSource = "hud_source", hudHash = "hud_hash", hudReason = "hud_reason"
         case avgMS = "avg_ms", latencySamples = "latency_samples", usageSeries = "usage_series"
         case activeModel = "active_model"
         case state, ipv4, port, jobs, confidence, endpoint, interface, recentAccesses = "recent_accesses"
@@ -103,7 +126,13 @@ struct OLEDUIInput: Codable, Sendable {
     }
 
     init(snapshot: WorkerSnapshot, ipv4: String, port: UInt16, listenerState: String, sleepMode: Bool = false,
-         appVersion: String = "—", serverMessage: String = "—", page: OLEDPage = .overview, accessPage: Int = 0) {
+         appVersion: String = "—", serverMessage: String = "—", page: OLEDPage = .overview, accessPage: Int = 0,
+         accessWindow: [JobAccessTrace]? = nil, diagnostics: HUDDiagnostics = HUDDiagnostics()) {
+        modelObservation = snapshot.modelObservation
+        cancelledJobs = snapshot.cancelledJobs; rejectedJobs = snapshot.rejectedJobs
+        estimateProfile = snapshot.estimateProfile
+        latestAccess = snapshot.recentAccesses.last.map(Access.init)
+        hudSource = diagnostics.source; hudHash = diagnostics.hash; hudReason = diagnostics.reason
         activeModel = snapshot.activeModel
         state = snapshot.state.rawValue
         self.ipv4 = ipv4
@@ -133,11 +162,26 @@ struct OLEDUIInput: Codable, Sendable {
         self.appVersion = appVersion
         self.serverMessage = serverMessage
         uiPage = page.rawValue
-        self.accessPage = min(max(0, accessPage), max(0, (min(snapshot.recentAccesses.count, 8) - 1) / (page == .metadata ? 1 : 4)))
-        recentAccesses = snapshot.recentAccesses.suffix(8).map(Access.init)
+        let accesses = accessWindow ?? snapshot.recentAccesses
+        self.accessPage = min(max(0, accessPage), max(0, (min(accesses.count, 8) - 1) / (page == .metadata ? 1 : 4)))
+        recentAccesses = accesses.suffix(8).map(Access.init)
     }
 
-    let recentAccesses: [Access]
+    var recentAccesses: [Access]
+
+    /// Retain eight compact summaries and selected details within the ABI budget.
+    /// Native presentation continues to receive the complete input.
+    func boundedData() -> Data? {
+        var compact = self
+        let selected = max(0, recentAccesses.count - 1 - accessPage * (uiPage == "metadata" ? 1 : 4))
+        if let data = try? JSONEncoder().encode(compact), data.count <= OLEDUIRenderer.maximumInputBytes { return data }
+        for index in compact.recentAccesses.indices where index != selected {
+            compact.recentAccesses[index].image = nil
+            compact.recentAccesses[index].analysis = nil
+        }
+        guard let data = try? JSONEncoder().encode(compact), data.count <= OLEDUIRenderer.maximumInputBytes else { return nil }
+        return data
+    }
 }
 
 enum OLEDRowTone: String, Codable, Sendable { case normal, accent, warning, muted }
@@ -149,21 +193,27 @@ struct OLEDRow: Codable, Sendable {
 }
 
 struct OLEDLayout: Codable, Sendable {
+    var hudVersion: Int? = nil
     let title: String?
     let subtitle: String?
     let rows: [OLEDRow]
     let sections: [OLEDSection]?
     let showCancelButton: Bool
 
-    enum CodingKeys: String, CodingKey { case title, subtitle, rows, sections; case showCancelButton = "show_cancel_button" }
+    enum CodingKeys: String, CodingKey { case title, subtitle, rows, sections; case hudVersion = "hud_version"; case showCancelButton = "show_cancel_button" }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        hudVersion = try container.decodeIfPresent(Int.self, forKey: .hudVersion)
         title = try container.decodeIfPresent(String.self, forKey: .title)
         subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
         rows = try container.decodeIfPresent([OLEDRow].self, forKey: .rows) ?? []
         sections = try container.decodeIfPresent([OLEDSection].self, forKey: .sections)
         showCancelButton = try container.decodeIfPresent(Bool.self, forKey: .showCancelButton) ?? false
+    }
+
+    init(title: String?, subtitle: String? = nil, sections: [OLEDSection]) {
+        self.title = title; self.subtitle = subtitle; self.sections = sections; rows = []; showCancelButton = true; hudVersion = 2
     }
 
     static func decode(_ data: Data) -> OLEDLayout? {
@@ -188,6 +238,19 @@ struct OLEDSection: Codable, Sendable {
     let rows: [OLEDRow]
 }
 
+struct HUDDiagnostics: Sendable {
+    var source: String = "nativo"
+    var hash: String = "—"
+    var reason: String = ""
+    var version: Int? = nil
+    var description: String { reason.isEmpty ? "Wasm / HUD \(version.map(String.init) ?? "legado")" : "Nativo / \(reason)" }
+}
+struct HUDRenderResult: Sendable {
+    let layout: OLEDLayout?
+    let diagnostics: HUDDiagnostics
+}
+private enum HUDRenderError: Error { case invalidABI, invalidOutput }
+
 actor OLEDUIRenderer {
     static let maximumModuleBytes = 256 * 1024
     static let maximumInputBytes = 16 * 1024
@@ -196,21 +259,40 @@ actor OLEDUIRenderer {
     static let maximumSections = 4
     static let maximumTextLength = 80
     private let moduleURL: URL
+    private let bundledModule: URL?
 
-    init(moduleURL: URL = URL.documentsDirectory.appending(path: "ui.wasm")) {
+    init(moduleURL: URL = URL.documentsDirectory.appending(path: "ui.wasm"),
+         bundledModule: URL? = Bundle.main.url(forResource: "ui", withExtension: "wasm")) {
         self.moduleURL = moduleURL
+        self.bundledModule = bundledModule
     }
 
     /// ABI: alloc(i32 size) -> i32; render_ui(i32 input_ptr, i32 input_len) -> i64.
     /// The i64 packs output_ptr in its high 32 bits and output_len in its low 32 bits.
     /// Both input and output are UTF-8 JSON in the module's exported `memory`.
-    func render(_ input: OLEDUIInput) -> OLEDLayout? {
-        guard FileManager.default.fileExists(atPath: moduleURL.path),
-              let inputData = try? JSONEncoder().encode(input), inputData.count <= Self.maximumInputBytes,
-              let moduleData = Self.readBoundedModule(at: moduleURL),
-              let module = try? parseWasm(bytes: Array(moduleData))
-        else { return nil }
+    func render(_ input: OLEDUIInput) -> OLEDLayout? { renderDetailed(input).layout }
 
+    func renderDetailed(_ original: OLEDUIInput) -> HUDRenderResult {
+        let local = FileManager.default.fileExists(atPath: moduleURL.path)
+        guard let url = local ? moduleURL : bundledModule else {
+            return HUDRenderResult(layout: nil, diagnostics: HUDDiagnostics(reason: "ui.wasm ausente"))
+        }
+        var diagnostics = HUDDiagnostics(source: local ? "Documents/ui.wasm" : "bundle/ui.wasm")
+        guard let moduleData = Self.readBoundedModule(at: url) else {
+            diagnostics.reason = "módulo ilegível / acima de 256 KiB"
+            return HUDRenderResult(layout: nil, diagnostics: diagnostics)
+        }
+        diagnostics.hash = SHA256.hash(data: moduleData).map { String(format: "%02x", $0) }.joined()
+        var input = original
+        input.hudSource = diagnostics.source; input.hudHash = diagnostics.hash; input.hudReason = ""
+        guard let inputData = input.boundedData() else {
+            diagnostics.reason = "snapshot acima de 16 KiB"
+            return HUDRenderResult(layout: nil, diagnostics: diagnostics)
+        }
+        guard let module = try? parseWasm(bytes: Array(moduleData)) else {
+            diagnostics.reason = "Wasm inválido"
+            return HUDRenderResult(layout: nil, diagnostics: diagnostics)
+        }
         do {
             let store = Store(engine: Engine())
             store.resourceLimiter = OLEDMemoryLimits()
@@ -222,24 +304,31 @@ actor OLEDUIRenderer {
                   render.type.parameters == [.i32, .i32], render.type.results == [.i64],
                   let inputLength = UInt32(exactly: inputData.count),
                   case .i32(let inputPointer)? = try alloc([.i32(inputLength)]).first
-            else { return nil }
+            else { throw HUDRenderError.invalidABI }
             let inputStart = Int(inputPointer)
-            guard inputStart <= memory.data.count, inputData.count <= memory.data.count - inputStart else { return nil }
+            guard inputStart <= memory.data.count, inputData.count <= memory.data.count - inputStart else { throw HUDRenderError.invalidABI }
             memory.withUnsafeMutableBufferPointer(offset: UInt(inputStart), count: inputData.count) { buffer in
                 inputData.withUnsafeBytes { source in buffer.copyMemory(from: source) }
             }
             guard case .i64(let packed)? = try render([.i32(inputPointer), .i32(inputLength)]).first else {
-                return nil
+                throw HUDRenderError.invalidABI
             }
             let outputPointer = Int(UInt32(truncatingIfNeeded: packed >> 32))
             let outputLength = Int(UInt32(truncatingIfNeeded: packed))
             let finalMemory = memory.data
             guard outputLength > 0, outputLength <= Self.maximumOutputBytes,
                   outputPointer <= finalMemory.count, outputLength <= finalMemory.count - outputPointer
-            else { return nil }
-            return OLEDLayout.decode(Data(finalMemory[outputPointer..<(outputPointer + outputLength)]))
+            else { throw HUDRenderError.invalidABI }
+            guard let layout = OLEDLayout.decode(Data(finalMemory[outputPointer..<(outputPointer + outputLength)])) else { throw HUDRenderError.invalidOutput }
+            diagnostics.version = layout.hudVersion
+            if layout.hudVersion == nil && ["metadata", "usage", "network"].contains(input.uiPage) {
+                diagnostics.reason = "módulo legado sem suporte a este painel"
+                return HUDRenderResult(layout: nil, diagnostics: diagnostics)
+            }
+            return HUDRenderResult(layout: layout, diagnostics: diagnostics)
         } catch {
-            return nil
+            diagnostics.reason = error is HUDRenderError ? String(describing: error) : "trap / erro Wasm"
+            return HUDRenderResult(layout: nil, diagnostics: diagnostics)
         }
     }
 

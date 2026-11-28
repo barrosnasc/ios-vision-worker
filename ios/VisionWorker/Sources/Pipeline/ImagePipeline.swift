@@ -22,6 +22,8 @@ struct PipelineExecutionFailure: Error {
     let image: ImageMetadata
     let wasm: WasmStepResult
     var executedModels: [String] = []
+    var inferenceSummary: InferenceSummary? = nil
+    var metadataMS: Double? = nil
 }
 
 struct PipelineOutput: Sendable {
@@ -65,6 +67,7 @@ struct ImageIOPipeline: ImagePipeline {
 
     func execute(imageData: Data, waitMS: UInt32?, selection: PipelineSelection) async throws -> PipelineOutput {
         try Task.checkCancellation()
+        inference?.reportActivity(.metadata, model: nil)
         let (metadata, milliseconds): (ImageMetadata, Double) = try await withCheckedThrowingContinuation {
             continuation in
             queue.async {
@@ -101,6 +104,7 @@ struct ImageIOPipeline: ImagePipeline {
         }
         try Task.checkCancellation()
         do {
+            inference?.reportActivity(.analysis, model: nil)
             let wasmResult = try await wasm.processMetadata(metadata, waitMS: waitMS)
             do {
                 var output = PipelineOutput(image: metadata, metadataMS: milliseconds, wasm: wasmResult)
@@ -110,10 +114,11 @@ struct ImageIOPipeline: ImagePipeline {
                 }
                 return output
             } catch let failure as InferenceExecutionFailure {
-                throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: wasmResult, executedModels: failure.executedModels)
-            } catch { throw PipelineExecutionFailure(cause: error, image: metadata, wasm: wasmResult) }
+                throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: wasmResult, executedModels: failure.executedModels,
+                                               inferenceSummary: failure.summary, metadataMS: milliseconds)
+            } catch { throw PipelineExecutionFailure(cause: error, image: metadata, wasm: wasmResult, metadataMS: milliseconds) }
         } catch let failure as WasmExecutionFailure {
-            throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: failure.result)
+            throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: failure.result, metadataMS: milliseconds)
         }
     }
 }

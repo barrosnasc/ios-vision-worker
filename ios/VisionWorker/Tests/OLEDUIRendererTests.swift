@@ -137,7 +137,7 @@ final class OLEDUIRendererTests: XCTestCase {
     func testMissingModuleAndInvalidOutputFallBackToNative() async throws {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let input = OLEDUIInput(snapshot: snapshot(), ipv4: "sem rede", port: 8085, listenerState: "stopped")
-        let missingResult = await OLEDUIRenderer(moduleURL: missing).render(input)
+        let missingResult = await OLEDUIRenderer(moduleURL: missing, bundledModule: nil).render(input)
         XCTAssertNil(missingResult)
         XCTAssertNil(OLEDLayout.decode(Data("not-json".utf8)))
         XCTAssertNil(OLEDLayout.decode(Data(#"{"rows":[{"label":"x","value":"y","tone":"neon"}]}"#.utf8)))

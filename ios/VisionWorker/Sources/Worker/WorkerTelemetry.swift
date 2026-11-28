@@ -1,6 +1,7 @@
 import Foundation
 
 struct UsagePoint: Codable, Sendable {
+    var intervalStartS: Double? = nil
     let elapsedS: Double
     let usagePercent: Double
     let latencyMS: Double?
@@ -8,6 +9,7 @@ struct UsagePoint: Codable, Sendable {
     let queueDepth: Int
 
     enum CodingKeys: String, CodingKey {
+        case intervalStartS = "interval_start_s"
         case elapsedS = "elapsed_s", usagePercent = "usage_percent", latencyMS = "latency_ms"
         case availableMemoryMB = "available_memory_mb", queueDepth = "queue_depth"
     }
@@ -50,7 +52,7 @@ struct WorkerTelemetry: Sendable {
         let duration = Double(now - start)
         let latency = bucketLatencies.isEmpty ? nil : bucketLatencies.reduce(0, +) / Double(bucketLatencies.count)
         if points.count == 30 { points.removeFirst() }
-        points.append(UsagePoint(elapsedS: Double(now - (origin ?? now)) / 1_000_000_000,
+        points.append(UsagePoint(intervalStartS: Double(start - (origin ?? start)) / 1_000_000_000, elapsedS: Double(now - (origin ?? now)) / 1_000_000_000,
                                  usagePercent: min(100, Double(busyNS) / duration * 100),
                                  latencyMS: latency, availableMemoryMB: memoryMB, queueDepth: queueDepth))
         bucketStart = now
@@ -75,7 +77,8 @@ enum TelemetrySparkline {
         let scale = max(ceiling ?? values.compactMap { $0 }.max() ?? 0, 0.001)
         return String(values.suffix(30).map { value in
             guard let value, value.isFinite, value >= 0 else { return Character("·") }
-            return levels[min(7, Int(min(1, value / scale) * 7))]
+            if value == 0 { return Character("▁") }
+            return levels[max(1, min(7, Int(min(1, value / scale) * 7)))]
         })
     }
 }

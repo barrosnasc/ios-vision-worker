@@ -84,16 +84,17 @@ class WasmContracts(unittest.TestCase):
         base = fixture()
         for index in range(8):
             result = invoke('ui', 'render_ui', {**base, 'ui_page': 'metadata', 'access_page': index})
-            self.assertEqual(result['subtitle'], f'ACCESS{7-index}')
+            self.assertEqual(result['hud_version'], 2)
+            self.assertEqual(result['sections'][0]['rows'][0]['value'], f'ACCESS{7-index}')
             text = json.dumps(result)
-            for value in ['public.jpeg', 'image/jpeg', '3:4', 'multi-frame', 'analyze.wasm', '250.0']:
+            for value in ['public.jpeg', 'image/jpeg', 'multi-frame', 'analyze.wasm']:
                 self.assertIn(value, text)
         usage = invoke('ui', 'render_ui', {**base, 'ui_page': 'usage'})
         rows = {row['label']: row['value'] for section in usage['sections'] for row in section['rows']}
-        self.assertEqual(rows['AVG'], '15.0 ms')
-        self.assertEqual(len(rows['USE']), 30)
-        self.assertEqual(rows['USE'][-1], '█')
-        self.assertIn('·', rows['MS'])
+        self.assertEqual(rows['Média geral · 3 amostras'], '15.0 ms')
+        self.assertEqual(len(rows['Ocupação']), 30)
+        self.assertEqual(rows['Ocupação'][-1], '█')
+        self.assertIn('·', rows['Latência'])
 
     def test_unicode_and_escaped_request_text(self):
         base = fixture()

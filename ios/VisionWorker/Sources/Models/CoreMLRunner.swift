@@ -12,6 +12,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
     private let queue = DispatchQueue(label: "br.com.visionworker.coreml", qos: .utility)
     private let lock = NSLock()
     private var identity: String?
+    private var activity = ModelObservation()
     private var generation: UInt64 = 0
     private var model: MLModel? // queue only
     private var compiledArtifact: URL? // queue only
@@ -25,6 +26,16 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
         self.resources = resources
     }
     var activeModel: String? { get async { lock.withLock { identity } } }
+    var observation: ModelObservation {
+        get async { lock.withLock { var value = activity; value.activeModel = identity; return value } }
+    }
+    func reportActivity(_ phase: ExecutionPhase, model: String?) {
+        lock.withLock {
+            activity.phase = phase
+            activity.requestedModel = model
+            if phase == .metadata { activity.lastSlotAccess = nil }
+        }
+    }
 
     func releaseActiveModel() async {
         lock.withLock { generation &+= 1 }
@@ -68,6 +79,24 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
     private func execute(_ data: Data, metadata: ImageMetadata, selection: PipelineSelection,
                          cancellation: CancellationFlag, generation: UInt64) throws -> InferenceResult {
         var result = InferenceResult()
+        var measuredStage: (ExecutionPhase, UInt64)?
+        func finishStage() {
+            guard let (phase, start) = measuredStage else { return }
+            let duration = elapsed(start)
+            switch phase {
+            case .loading: result.loadMS += duration
+            case .preparing: result.decodeMS += duration
+            case .inferring: result.inferMS += duration
+            default: break
+            }
+            measuredStage = nil
+        }
+        func startStage(_ phase: ExecutionPhase) {
+            finishStage()
+            measuredStage = (phase, DispatchTime.now().uptimeNanoseconds)
+        }
+        reportActivity(.validating, model: nil)
+        defer { finishStage(); reportActivity(.idle, model: nil) }
         // Preflight every file before performing any model work. Missing models
         // fail the request explicitly; no fabricated or partially labelled vectors.
         do {
@@ -75,10 +104,13 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
             for role in selection.models {
                 try autoreleasepool {
                     try check(cancellation, generation: generation)
-                    let loadStart = DispatchTime.now().uptimeNanoseconds
+                    startStage(.loading)
+                    reportActivity(.validating, model: role)
                     let descriptor = try readManifest(role)
+                    let previousRole = manifest?.role
                     // Release before every switch, never retain two MLModel instances.
                     if manifest?.role != role {
+                        reportActivity(.loading, model: role)
                         clear()
                         let base = directory.appending(path: role, directoryHint: .isDirectory)
                         let compiled = base.appending(path: "model.mlmodelc", directoryHint: .isDirectory)
@@ -93,7 +125,10 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                         manifest = descriptor
                         lock.withLock { identity = role }
                     }
-                    result.loadMS += elapsed(loadStart)
+                    let access = SlotAccess(model: role, disposition: previousRole == role ? .reused : (previousRole == nil ? .loaded : .switched))
+                    result.cacheEvents.append(access)
+                    lock.withLock { activity.lastSlotAccess = access }
+                    finishStage()
                     try check(cancellation, generation: generation)
                     guard let model else { throw InferenceError(code: "model_load_failed", message: "Modelo indisponível: \(role).") }
                     guard metadata.width > 0, metadata.height > 0, metadata.width <= 40_000_000 / metadata.height else {
@@ -103,7 +138,8 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     guard resources().availableMemoryBytes > workingBytes else {
                         throw WorkerRejection(code: "conserving", message: "Memória disponível insuficiente para o bitmap e margem do worker.", retryAfter: 2)
                     }
-                    let decodeStart = DispatchTime.now().uptimeNanoseconds
+                    startStage(.preparing)
+                    reportActivity(.preparing, model: role)
                     let image = try ImagePreprocessor.decode(data, metadata: metadata, draftSize: role == "danbooru" ? descriptor.size : nil)
                     guard max(image.width, image.height) <= 6_324 else {
                         throw InferenceError(code: "image_too_large", message: "Lado da imagem decodificada excede orçamento de pré-processamento.")
@@ -120,9 +156,10 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     // arbitrary model outputs, whose strides and type may differ.
                     let pointer = array.dataPointer.bindMemory(to: Float.self, capacity: tensor.count)
                     tensor.withUnsafeBufferPointer { source in pointer.update(from: source.baseAddress!, count: source.count) }
-                    result.decodeMS += elapsed(decodeStart)
+                    finishStage()
                     try check(cancellation, generation: generation)
-                    let inferStart = DispatchTime.now().uptimeNanoseconds
+                    startStage(.inferring)
+                    reportActivity(.inferring, model: role)
                     let provider = try MLDictionaryFeatureProvider(dictionary: [descriptor.input: MLFeatureValue(multiArray: array)])
                     result.executedModels.append(role)
                     let prediction = try model.prediction(from: provider)
@@ -139,15 +176,16 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                         let vector = role == "dino" ? Array(values.prefix(768)) : values
                         result.embeddings[role] = EmbeddingResult(model: descriptor.modelID, vector: try InferencePostprocessing.embedding(vector))
                     }
-                    result.inferMS += elapsed(inferStart)
+                    finishStage()
                     try check(cancellation, generation: generation)
                 }
             }
         } catch {
+            finishStage()
             let cause: any Error
             if error is InferenceError || error is WorkerRejection || error is CancellationError { cause = error }
             else { cause = InferenceError(code: "coreml_failed", message: "Falha ao compilar, carregar ou executar o modelo Core ML.") }
-            throw InferenceExecutionFailure(cause: cause, executedModels: result.executedModels)
+            throw InferenceExecutionFailure(cause: cause, executedModels: result.executedModels, summary: result.summary)
         }
         return result
     }

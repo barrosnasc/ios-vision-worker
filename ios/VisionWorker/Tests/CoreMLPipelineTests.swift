@@ -101,6 +101,9 @@ final class CoreMLPipelineTests: XCTestCase {
         XCTAssertEqual(metadataOnly.samples, 0)
         let state = await worker.snapshot()
         XCTAssertEqual(state.activeModel, "siglip")
+        XCTAssertEqual(state.recentAccesses.last?.inferMS, result.metrics.inferMS)
+        XCTAssertEqual(state.recentAccesses.last?.queueWaitMS, result.metrics.queueWaitMS)
+        XCTAssertEqual(state.recentAccesses.last?.cacheEvents?.first?.disposition, .loaded)
         XCTAssertEqual(state.recentAccesses.last?.executedModels, ["siglip"])
         let ui = OLEDUIInput(snapshot: state, ipv4: "192.168.1.2", port: 8085, listenerState: "ready")
         XCTAssertEqual(ui.activeModel, "siglip")
@@ -130,6 +133,25 @@ final class CoreMLPipelineTests: XCTestCase {
             selection: PipelineSelection.parse(models: "tagger", steps: "rating"))
         XCTAssertNil(ratingOnly.inference?.tags)
         XCTAssertEqual(ratingOnly.inference?.ratings?.count, 4)
+        await runner.releaseActiveModel()
+    }
+
+    func testExplicitCacheReuseSwitchAndMeasuredHistory() async throws {
+        let runner = CoreMLRunner(directory: try fixtureDirectory(), resources: resources)
+        let pipeline = ImageIOPipeline(wasm: wasm(), inference: runner)
+        let selection = try PipelineSelection.parse(models: "siglip", steps: nil)
+        let cold = try await pipeline.execute(imageData: png, waitMS: nil, selection: selection)
+        let warm = try await pipeline.execute(imageData: png, waitMS: nil, selection: selection)
+        XCTAssertEqual(cold.inference?.cacheEvents.first?.disposition, .loaded)
+        XCTAssertEqual(warm.inference?.cacheEvents.first?.disposition, .reused)
+        let switched = try await pipeline.execute(imageData: png, waitMS: nil,
+            selection: PipelineSelection.parse(models: "ccip", steps: nil))
+        XCTAssertEqual(switched.inference?.cacheEvents.first?.disposition, .switched)
+        runner.reportActivity(.preparing, model: "ccip")
+        let progress = await runner.observation
+        XCTAssertEqual(progress.phase, .preparing)
+        XCTAssertEqual(progress.activeModel, "ccip")
+        XCTAssertEqual(progress.requestedModel, "ccip")
         await runner.releaseActiveModel()
     }
 

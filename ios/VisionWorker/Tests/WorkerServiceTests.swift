@@ -107,6 +107,9 @@ final class WorkerServiceTests: XCTestCase {
             XCTAssertEqual(rejection.code, "queue_full")
             XCTAssertGreaterThan(rejection.retryAfter, 0)
         }
+        let admissionSnapshot = await service.snapshot()
+        XCTAssertEqual(admissionSnapshot.rejectedJobs, 1)
+        XCTAssertEqual(admissionSnapshot.failedJobs, 0)
         let startedBeforeRelease = await pipeline.started
         XCTAssertEqual(startedBeforeRelease, [1], "Reentrada do actor não pode executar o segundo job")
         await pipeline.release()

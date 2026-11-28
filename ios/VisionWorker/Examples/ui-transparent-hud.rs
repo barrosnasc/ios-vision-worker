@@ -41,24 +41,11 @@ fn section(title: &str, rows: &[String]) -> String {
 
 fn layout(title: &str, subtitle: &str, sections: &[String]) -> String {
     format!(
-        "{{\"title\":{},\"subtitle\":{},\"show_cancel_button\":true,\"sections\":[{}]}}",
+        "{{\"hud_version\":2,\"title\":{},\"subtitle\":{},\"show_cancel_button\":true,\"sections\":[{}]}}",
         quote(title),
         quote(subtitle),
         sections.join(",")
     )
-}
-
-fn active_text(json: Json<'_>) -> String {
-    let active = json.field("active_job");
-    if active.0.is_empty() || active.0 == "null" {
-        String::from("none")
-    } else {
-        format!(
-            "{} / {}",
-            active.field("job_id").text(),
-            active.field("state").text()
-        )
-    }
 }
 
 fn sparkline(series: Json<'_>, field: &str, ceiling: Option<f64>) -> String {
@@ -85,7 +72,7 @@ fn sparkline(series: Json<'_>, field: &str, ceiling: Option<f64>) -> String {
         .iter()
         .map(|value| {
             value
-                .map(|n| levels[((n / scale).min(1.0) * 7.0) as usize])
+                .map(|n| levels[if n == 0.0 { 0 } else { (((n / scale).min(1.0) * 7.0) as usize).max(1) }])
                 .unwrap_or('·')
         })
         .collect()
@@ -112,437 +99,168 @@ fn flags_text(flags: Json<'_>) -> String {
     }
 }
 
-fn selection_text(request: Json<'_>) -> String {
-    let models = request.field("models").items().map(Json::text).collect::<Vec<_>>().join("+");
-    let steps = request.field("steps").items().map(Json::text).collect::<Vec<_>>().join("+");
-    if steps.is_empty() {
-        format!("{} / {}", request.field("mode").text(), request.field("analysis_module").text())
-    } else { format!("M {models} / S {steps}") }
+fn compact_time(value: Json<'_>) -> String {
+    match value.0.parse::<f64>() {
+        Ok(n) if n.is_finite() && n >= 1000.0 => format!("{:.2} s", n / 1000.0),
+        Ok(n) if n.is_finite() && n >= 0.0 => format!("{n:.1} ms"),
+        _ => String::from("--"),
+    }
 }
-
+fn compact_bytes(value: Json<'_>) -> String {
+    match value.0.parse::<f64>() {
+        Ok(n) if n >= 1048576.0 => format!("{:.1} MiB", n / 1048576.0),
+        Ok(n) if n >= 0.0 => format!("{:.0} KiB", n / 1024.0),
+        _ => String::from("--"),
+    }
+}
+fn joined(value: Json<'_>) -> String {
+    let values: Vec<_> = value.items().map(Json::text).collect();
+    if values.is_empty() { String::from("--") } else { values.join("+") }
+}
+fn profile(access: Json<'_>) -> String {
+    let explicit = access.field("profile").text();
+    if explicit != "--" && !explicit.is_empty() { return explicit; }
+    let steps = joined(access.field("request").field("steps"));
+    if steps == "--" { String::from("metadata") } else { steps }
+}
+fn state_text(value: Json<'_>) -> String {
+    String::from(match value.text().as_str() {
+        "completed" => "concluído", "failed" => "falhou", "cancelled" => "cancelado",
+        "cancelling" => "cancelando", "queued" => "aguardando", "running" => "executando",
+        _ => "--",
+    })
+}
+fn cache_text(access: Json<'_>) -> String {
+    let values: Vec<_> = access.field("cache_events").items().map(|event| {
+        let disposition = match event.field("disposition").text().as_str() {
+            "reused" => "reutilizado", "switched" => "trocado", "loaded" => "carregado", _ => "--"
+        };
+        format!("{}: {disposition}", event.field("model").text())
+    }).collect();
+    if values.is_empty() { String::from("--") } else { values.join(" · ") }
+}
 fn render_layout(input: &str) -> String {
     let json = Json(input);
-    let state = json.field("state").text();
-    let tone = if state == "conserving" {
-        "warning"
-    } else {
-        "accent"
-    };
+    let latest = json.field("latest_access");
+    let accesses: Vec<_> = json.field("recent_accesses").items().take(8).collect();
+    let latest = if latest.0.is_empty() || latest.0 == "null" { accesses.last().copied().unwrap_or(Json("")) } else { latest };
+    let page = json.field("access_page").0.parse::<usize>().unwrap_or(0);
+    let tone = if latest.field("state").text() == "failed" { "warning" } else { "accent" };
     match json.field("ui_page").text().as_str() {
         "queue" => {
-            let mut rows: Vec<_> = json
-                .field("jobs")
-                .items()
-                .take(3)
-                .map(|job| {
-                    row(
-                        &format!(
-                            "#{} {}",
-                            job.field("queue_order").text(),
-                            job.field("job_id").text()
-                        ),
-                        &format!(
-                            "{} / {} ms",
-                            job.field("state").text(),
-                            job.field("queue_wait_ms").number(1)
-                        ),
-                        "normal",
-                    )
-                })
-                .collect();
+            let mut groups = Vec::new();
             for job in json.field("jobs").items().take(3) {
-                let request = job.field("request");
-                if !request.0.is_empty() && request.0 != "null" {
-                    rows.push(row(
-                        &format!("REQ #{} {}", job.field("queue_order").text(), selection_text(request)),
-                        &format!(
-                            "{} / {} B / wait {} ms",
-                            request.field("content_type").text(),
-                            request.field("input_bytes").text(),
-                            request.field("wait_ms").text()
-                        ),
-                        "muted",
-                    ));
-                }
+                groups.push(section(&format!("#{} · {}", job.field("queue_order").text(), job.field("job_id").text()), &[
+                    row(&profile(job), &state_text(job.field("state")), "normal"),
+                    row("Espera na fila", &compact_time(job.field("queue_wait_ms")), "muted"),
+                ]));
             }
-            if rows.is_empty() {
-                rows.push(row("JOBS", "none", "muted"));
+            if groups.is_empty() { groups.push(section("Fila", &[row("Jobs", "nenhum aguardando", "muted")])); }
+            layout("Fila", "", &groups)
+        }
+        "accesses" => {
+            let page = page.min(accesses.len().saturating_sub(1) / 4);
+            let mut groups = Vec::new();
+            for access in accesses.iter().rev().skip(page * 4).take(4) {
+                let failed = access.field("state").text() == "failed";
+                let id: String = access.field("job_id").text().chars().take(8).collect();
+                groups.push(section(&profile(*access), &[
+                    row(&state_text(access.field("state")), &compact_time(access.field("duration_ms")), if failed { "warning" } else { "accent" }),
+                    row(&format!("{} × {} · {}", access.field("width").text(), access.field("height").text(), compact_bytes(access.field("input_bytes"))),
+                        &if failed { access.field("result").text() } else { id }, "muted"),
+                ]));
             }
-            layout(
-                "VISION / FIFO",
-                &state,
-                &[
-                    section(
-                        "WORKER",
-                        &[
-                            row("WAITING", &json.field("queue_depth").text(), tone),
-                            row("ACTIVE / MODEL", &format!("{} / {}", active_text(json), json.field("active_model").text()), "normal"),
-                        ],
-                    ),
-                    section("ORDER / ID | STATE / WAIT", &rows),
-                ],
-            )
+            if groups.is_empty() { groups.push(section("Histórico", &[row("Acessos", "nenhuma requisição", "muted")])); }
+            layout("Acessos", "", &groups)
         }
         "metadata" => {
-            let accesses: Vec<_> = json.field("recent_accesses").items().take(8).collect();
-            let page = json
-                .field("access_page")
-                .0
-                .parse::<usize>()
-                .unwrap_or(0)
-                .min(accesses.len().saturating_sub(1));
+            let page = page.min(accesses.len().saturating_sub(1));
             if let Some(access) = accesses.iter().rev().nth(page) {
                 let request = access.field("request");
-                let image = access.field("image");
-                let analysis = access.field("analysis");
-                let modules: Vec<_> = access
-                    .field("wasm_modules")
-                    .items()
-                    .map(Json::text)
-                    .collect();
-                let job_id = access.field("job_id").text();
-                let short_id: String = job_id.chars().take(8).collect();
-                layout(
-                    "VISION / DATA",
-                    &short_id,
-                    &[
-                        section(
-                            &format!("REQUEST / {job_id}"),
-                            &[
-                                row(
-                                    "TYPE / BYTES",
-                                    &format!(
-                                        "{} / {} B",
-                                        request.field("content_type").text(),
-                                        access.field("input_bytes").text()
-                                    ),
-                                    "normal",
-                                ),
-                                row(
-                                    &selection_text(request),
-                                    &format!(
-                                        "wait {} / budget {} ms",
-                                        request.field("wait_ms").text(),
-                                        request.field("max_budget_ms").number(1)
-                                    ),
-                                    "muted",
-                                ),
-                            ],
-                        ),
-                        section(
-                            "IMAGE / METADATA",
-                            &[
-                                row(
-                                    "FORMAT / FRAMES",
-                                    &format!(
-                                        "{} / {}",
-                                        image.field("format").text(),
-                                        image.field("frame_count").text()
-                                    ),
-                                    "normal",
-                                ),
-                                row(
-                                    &format!(
-                                        "{}x{} / O{}",
-                                        access.field("width").text(),
-                                        access.field("height").text(),
-                                        image.field("orientation").text()
-                                    ),
-                                    &format!(
-                                        "depth {} / alpha {}",
-                                        image.field("bit_depth").text(),
-                                        image.field("has_alpha").text()
-                                    ),
-                                    "normal",
-                                ),
-                            ],
-                        ),
-                        section(
-                            "WASM / METADATA ONLY",
-                            &[
-                                row(
-                                    "DISPLAY / RATIO",
-                                    &format!(
-                                        "{}x{} / {}",
-                                        analysis.field("display_width").text(),
-                                        analysis.field("display_height").text(),
-                                        analysis.field("aspect_ratio").text()
-                                    ),
-                                    "normal",
-                                ),
-                                row(
-                                    "AREA",
-                                    &format!(
-                                        "{} MP / {} px",
-                                        analysis.field("megapixels").number(3),
-                                        analysis.field("pixel_count").text()
-                                    ),
-                                    "normal",
-                                ),
-                                row("FLAGS / CORE ML", &format!("{} / {}", flags_text(analysis.field("flags")), access.field("executed_models").items().map(Json::text).collect::<Vec<_>>().join("+")), "muted"),
-                            ],
-                        ),
-                        section(
-                            "EXECUTED",
-                            &[row(
-                                &format!(
-                                    "{} / {} ms",
-                                    access.field("state").text(),
-                                    access.field("duration_ms").number(1)
-                                ),
-                                &format!(
-                                    "{} / {}",
-                                    modules.join("+"),
-                                    access.field("result").text()
-                                ),
-                                "normal",
-                            )],
-                        ),
-                    ],
-                )
-            } else {
-                layout(
-                    "VISION / DATA",
-                    "NO ACCESSES",
-                    &[section(
-                        "HISTORY",
-                        &[row("DATA", "no requests yet", "muted")],
-                    )],
-                )
-            }
+                layout("Dados", "", &[
+                    section(&format!("Pedido / {}", profile(*access)), &[
+                        row("Job", &access.field("job_id").text(), "muted"),
+                        row("Resultado", &format!("{} · {}", state_text(access.field("state")), access.field("result").text()), if access.field("state").text() == "failed" { "warning" } else { "normal" }),
+                    ]),
+                    section("Execução", &[
+                        row("Tentados", &joined(access.field("executed_models")), "normal"),
+                        row("Cache", &cache_text(*access), "normal"),
+                    ]),
+                    section("Tempos medidos", &[
+                        row("Total / fila", &format!("{} / {}", compact_time(access.field("duration_ms")), compact_time(access.field("queue_wait_ms"))), "accent"),
+                        row("Preparo / carga / infer.", &format!("{} / {} / {}", compact_time(access.field("decode_ms")), compact_time(access.field("load_ms")), compact_time(access.field("infer_ms"))), "normal"),
+                    ]),
+                    section("Imagem / análise", &[
+                        row(&format!("{} · {}", access.field("image").field("format").text(), compact_bytes(access.field("input_bytes"))),
+                            &format!("{} × {}", access.field("width").text(), access.field("height").text()), "normal"),
+                        row(&flags_text(access.field("analysis").field("flags")),
+                            &format!("{} · {}", joined(access.field("wasm_modules")), request.field("content_type").text()), "muted"),
+                    ]),
+                ])
+            } else { layout("Dados", "", &[section("Histórico", &[row("Acessos", "nenhuma requisição", "muted")])]) }
         }
         "usage" => {
             let series = json.field("usage_series");
             let points: Vec<_> = series.items().take(30).collect();
-            let peak = points
-                .iter()
-                .filter_map(|p| p.field("latency_ms").0.parse::<f64>().ok())
-                .filter(|n| n.is_finite())
-                .fold(None, |peak: Option<f64>, n| Some(peak.unwrap_or(n).max(n)));
-            layout(
-                "VISION / USAGE",
-                "FIFO / LATENCY",
-                &[
-                    section(
-                        "SUCCESS / NO TEST WAIT",
-                        &[
-                            row(
-                                "AVG",
-                                &format!("{} ms", json.field("avg_ms").number(1)),
-                                "normal",
-                            ),
-                            row(
-                                "SAMPLES / LAST 64",
-                                &json.field("latency_samples").text(),
-                                "muted",
-                            ),
-                            row(
-                                "EMA",
-                                &format!("{} ms", json.field("estimated_ms").number(1)),
-                                "normal",
-                            ),
-                        ],
-                    ),
-                    section(
-                        "FIFO OCCUPANCY / 0-100%",
-                        &[
-                            row(
-                                "USE",
-                                &sparkline(series, "usage_percent", Some(100.0)),
-                                "accent",
-                            ),
-                            row(
-                                "LATEST",
-                                &format!(
-                                    "{}%",
-                                    points
-                                        .last()
-                                        .map(|p| p.field("usage_percent").number(1))
-                                        .unwrap_or(String::from("--"))
-                                ),
-                                "muted",
-                            ),
-                        ],
-                    ),
-                    section(
-                        "LATENCY / RELATIVE SCALE",
-                        &[
-                            row("MS", &sparkline(series, "latency_ms", None), "accent"),
-                            row(
-                                "PEAK",
-                                &peak
-                                    .map(|n| format!("{n:.1} ms"))
-                                    .unwrap_or(String::from("--")),
-                                "normal",
-                            ),
-                        ],
-                    ),
-                    section(
-                        "WINDOW / NEWEST AT RIGHT",
-                        &[row(
-                            "30 POINTS / >=2s",
-                            "· = no sample; usage includes test waits",
-                            "muted",
-                        )],
-                    ),
-                ],
-            )
+            let values: Vec<_> = points.iter().filter_map(|p| p.field("latency_ms").0.parse::<f64>().ok()).filter(|n| n.is_finite() && *n >= 0.0).collect();
+            let range = if values.is_empty() { String::from("sem conclusões") } else {
+                format!("{} – {}", compact_time(Json(&format!("{}", values.iter().copied().fold(f64::INFINITY, f64::min)))), compact_time(Json(&format!("{}", values.iter().copied().fold(0.0, f64::max)))))
+            };
+            let window = match (points.first(), points.last()) {
+                (Some(first), Some(last)) => {
+                    let start = first.field("interval_start_s").0.parse::<f64>().ok().or_else(|| first.field("elapsed_s").0.parse::<f64>().ok());
+                    let end = last.field("elapsed_s").0.parse::<f64>().ok();
+                    match (start, end) { (Some(start), Some(end)) => format!("{:.0} s · {} intervalos", (end-start).max(0.0), points.len()), _ => String::from("--") }
+                }, _ => String::from("sem amostras"),
+            };
+            layout("Uso", "", &[
+                section("Latência total / inclui fila", &[
+                    row(&format!("Último · {} · {}", profile(latest), state_text(latest.field("state"))), &compact_time(latest.field("duration_ms")), "normal"),
+                    row(&format!("Média geral · {} amostras", json.field("latency_samples").text()), &compact_time(json.field("avg_ms")), "normal"),
+                ]),
+                section(&format!("Estimativa / {}", json.field("estimate_profile").text()), &[row(&format!("EMA · {}", json.field("confidence").text()), &compact_time(json.field("estimated_ms")), "normal")]),
+                section("Tempo ocupado / 0–100%", &[
+                    row("Ocupação", &sparkline(series, "usage_percent", Some(100.0)), "accent"),
+                    row("Último intervalo", &format!("{}%", points.last().map(|p| p.field("usage_percent").number(1)).unwrap_or(String::from("--"))), "muted"),
+                ]),
+                section("Latência / escala automática", &[
+                    row("Latência", &sparkline(series, "latency_ms", None), "accent"),
+                    row("Mín / máx", &range, "normal"),
+                    row(&format!("Janela · {window}"), "· sem conclusão; teste ocupa FIFO", "muted"),
+                ]),
+            ])
         }
-        "network" => layout(
-            "VISION / NETWORK",
-            &state,
-            &[
-                section(
-                    "LINK / HTTP",
-                    &[
-                        row("ENDPOINT", &json.field("endpoint").text(), tone),
-                        row("IPv4", &json.field("ipv4").text(), "normal"),
-                        row("PORT", &json.field("port").text(), "normal"),
-                        row("LISTENER", &json.field("listener_state").text(), tone),
-                        row("SERVER", &json.field("server_message").text(), "normal"),
-                    ],
-                ),
-                section(
-                    "CONFIGURATION",
-                    &[
-                        row("INTERFACE", &json.field("interface").text(), "muted"),
-                        row("IP SOURCE", &json.field("ip_configuration").text(), "muted"),
-                        row(
-                            "PORT SOURCE",
-                            &json.field("port_configuration").text(),
-                            "muted",
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        "accesses" => {
-            // Host sends the last eight accesses, oldest first. Four entries per page,
-            // two rows per entry: every access field fits within 8 rows / 4 sections.
-            let accesses: Vec<_> = json.field("recent_accesses").items().take(8).collect();
-            let page = json
-                .field("access_page")
-                .0
-                .parse::<usize>()
-                .unwrap_or(0)
-                .min(accesses.len().saturating_sub(1) / 4);
-            let mut sections = Vec::new();
-            for access in accesses.iter().rev().skip(page * 4).take(4) {
-                let modules: Vec<_> = access
-                    .field("wasm_modules")
-                    .items()
-                    .map(Json::text)
-                    .collect();
-                let modules = if modules.is_empty() {
-                    String::from("none")
-                } else {
-                    modules.join("+")
-                };
-                let failed = access.field("state").text() == "failed";
-                let tone = if failed { "warning" } else { "normal" };
-                sections.push(section(
-                    &access.field("job_id").text(),
-                    &[
-                        row(
-                            &format!(
-                                "{} B {}x{}",
-                                access.field("input_bytes").text(),
-                                access.field("width").text(),
-                                access.field("height").text()
-                            ),
-                            &format!(
-                                "{} / {} ms",
-                                access.field("state").text(),
-                                access.field("duration_ms").number(1)
-                            ),
-                            tone,
-                        ),
-                        row(
-                            &access.field("result").text(),
-                            &format!("{} / {}", modules, access.field("wasm_status").text()),
-                            tone,
-                        ),
-                    ],
-                ));
-            }
-            if sections.is_empty() {
-                sections.push(section(
-                    "ACCESS",
-                    &[row("HISTORY", "no requests yet", "muted")],
-                ));
-            }
-            layout(
-                "VISION / ACCESSES",
-                &format!(
-                    "{} / {}",
-                    page + 1,
-                    (accesses.len().saturating_sub(1) / 4) + 1
-                ),
-                &sections,
-            )
-        }
+        "network" => layout("Rede", "", &[
+            section("Conexão", &[row("Endpoint", &json.field("endpoint").text(), "accent"), row("Servidor", &json.field("server_message").text(), "normal")]),
+            section("Apresentação", &[
+                row("App", &json.field("app_version").text(), "normal"),
+                row("HUD / origem", &json.field("hud_source").text(), "normal"),
+                row("SHA-256", &json.field("hud_hash").text().chars().take(16).collect::<String>(), "muted"),
+                row("Estado HUD", "Wasm HUD 2 / ativo", "normal"),
+            ]),
+            section("Configuração", &[row("IP / porta", "automático / Info.plist", "muted"), row("Interface", &json.field("interface").text(), "muted")]),
+        ]),
         _ => {
-            let system_title = match json.field("sleep_mode").0 {
-                "true" => "SYSTEM / SLEEP",
-                "false" => "SYSTEM / AWAKE",
-                _ => "SYSTEM / LIVE",
-            };
-            let estimate = if json.field("estimated_ms").0.is_empty()
-                || json.field("estimated_ms").0 == "null"
-            {
-                String::from("-- / no samples")
-            } else {
-                format!(
-                    "{} ms / {}",
-                    json.field("estimated_ms").number(1),
-                    json.field("confidence").text()
-                )
-            };
-            layout(
-                "VISION / WASM HUD",
-                &state,
-                &[
-                    section(
-                        "APP / LINK",
-                        &[
-                            row("VERSION", &json.field("app_version").text(), "normal"),
-                            row("ENDPOINT", &json.field("endpoint").text(), tone),
-                        ],
-                    ),
-                    section(
-                        "WORKER / FIFO",
-                        &[
-                            row("HTTP", &json.field("listener_state").text(), tone),
-                            row("WAITING", &json.field("queue_depth").text(), tone),
-                            row("ACTIVE / MODEL", &format!("{} / {}", active_text(json), json.field("active_model").text()), "normal"),
-                        ],
-                    ),
-                    section(
-                        system_title,
-                        &[
-                            row(
-                                "MEM / THERM",
-                                &format!(
-                                    "{} MiB / {}",
-                                    json.field("available_memory_mb").number(0),
-                                    json.field("thermal_state").text()
-                                ),
-                                "normal",
-                            ),
-                            row(
-                                "OK / FAIL",
-                                &format!(
-                                    "{} / {}",
-                                    json.field("completed_jobs").text(),
-                                    json.field("failed_jobs").text()
-                                ),
-                                "muted",
-                            ),
-                            row("EMA", &estimate, "normal"),
-                        ],
-                    ),
-                ],
-            )
+            let ok = json.field("completed_jobs").0.parse::<u64>().unwrap_or(0);
+            let fail = json.field("failed_jobs").0.parse::<u64>().unwrap_or(0);
+            let total = ok.saturating_add(fail);
+            let success = if total == 0 { String::from("-- / 0 finalizados") } else { format!("{:.0}% · {ok}/{total} finalizados", ok as f64 / total as f64 * 100.0) };
+            layout("Resumo", "", &[
+                section("Último resultado", &[
+                    row(&profile(latest), &format!("{} · {}", state_text(latest.field("state")), compact_time(latest.field("duration_ms"))), tone),
+                    row("Cache", &cache_text(latest), "muted"),
+                ]),
+                section("Recursos", &[
+                    row("Térmico", &json.field("thermal_state").text(), if json.field("thermal_state").text() == "nominal" { "normal" } else { "warning" }),
+                    row("Disponível ao processo", &format!("{} MiB", json.field("available_memory_mb").number(0)), "normal"),
+                ]),
+                section("Sessão / admitidos", &[
+                    row("Sucesso", &success, "normal"),
+                    row("Falhas / cancelados", &format!("{} / {}", json.field("failed_jobs").text(), json.field("cancelled_jobs").text()), "normal"),
+                    row("Recusas pré-fila", &json.field("rejected_jobs").text(), "muted"),
+                ]),
+                section(&format!("Estimativa / {}", json.field("estimate_profile").text()), &[row(&json.field("confidence").text(), &compact_time(json.field("estimated_ms")), "normal")]),
+            ])
         }
     }
 }
@@ -550,142 +268,65 @@ fn render_layout(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn graphs_keep_gaps_and_use_fixed_occupancy_scale() {
-        let series = Json(
-            r#"[{"usage_percent":0,"latency_ms":null},{"usage_percent":50,"latency_ms":5},{"usage_percent":100,"latency_ms":10}]"#,
-        );
-        assert_eq!(sparkline(series, "usage_percent", Some(100.0)), "▁▄█");
+    fn occupancy_distinguishes_idle_low_activity_and_missing() {
+        let series = Json(r#"[{"usage_percent":0},{"usage_percent":0.1},{"usage_percent":50},{"usage_percent":100},{}]"#);
+        assert_eq!(sparkline(series, "usage_percent", Some(100.0)), "▁▂▄█·");
         assert_eq!(sparkline(Json("[]"), "latency_ms", None), "·");
-        assert_eq!(flags_text(Json("")), "--");
-        assert_eq!(sparkline(series, "latency_ms", None), "·▄█");
-        let output = render_layout(r#"{"ui_page":"usage","avg_ms":12.5,"latency_samples":3}"#);
-        assert!(output.contains("12.5 ms"));
-        assert_eq!(output.matches("\"label\"").count(), 8);
     }
-
     #[test]
-    fn metadata_panel_preserves_request_and_computed_data() {
-        let output = render_layout(
-            r#"{"ui_page":"metadata","recent_accesses":[{"job_id":"DATA0001","input_bytes":69,"width":640,"height":480,"image":{"format":"public.png","frame_count":2,"orientation":6,"has_alpha":true,"bit_depth":8},"request":{"content_type":"image/png","mode":"metadata","analysis_module":"analyze.wasm","wait_ms":5},"analysis":{"display_width":480,"display_height":640,"aspect_ratio":"3:4","pixel_count":307200,"megapixels":0.3072,"flags":["multi_frame","oriented"]},"state":"completed","result":"analyzed","duration_ms":12.3,"wasm_modules":["analyze.wasm"]}]}"#,
-        );
-        for value in [
-            "image/png",
-            "public.png",
-            "3:4",
-            "multi-frame+oriented",
-            "analyze.wasm",
-            "wait 5",
-            "307200 px",
-        ] {
-            assert!(output.contains(value));
-        }
-        assert_eq!(output.matches("\"label\"").count(), 8);
-        assert_eq!(output.matches("\"rows\"").count(), 4);
+    fn metrics_keep_unknown_distinct_from_zero_and_use_units() {
+        assert_eq!(compact_time(Json("null")), "--");
+        assert_eq!(compact_time(Json("0")), "0.0 ms");
+        assert_eq!(compact_time(Json("1500")), "1.50 s");
+        assert_eq!(compact_bytes(Json("4194304")), "4.0 MiB");
     }
-
     #[test]
-    fn coreml_request_execution_and_active_slot_are_visible() {
-        let output = render_layout(r#"{"ui_page":"metadata","recent_accesses":[{"job_id":"real","request":{"models":["siglip","danbooru"],"steps":["siglip","rating"]},"executed_models":["siglip","danbooru"]}]}"#);
-        assert!(output.contains("M siglip+danbooru / S siglip+rating"));
-        assert!(output.contains("siglip+danbooru"));
-        assert_eq!(output.matches("\"label\"").count(), 8);
-        let overview = render_layout(r#"{"active_model":"dino","state":"busy"}"#);
-        assert!(overview.contains("dino"));
-    }
-
-    #[test]
-    fn sleep_status_is_optional_and_does_not_add_rows() {
-        for (input, title) in [
-            (r#"{"sleep_mode":true}"#, "SYSTEM / SLEEP"),
-            (r#"{"sleep_mode":false}"#, "SYSTEM / AWAKE"),
-            ("{}", "SYSTEM / LIVE"),
-        ] {
-            let output = render_layout(input);
-            assert!(output.contains(title));
-            assert_eq!(output.matches("\"label\"").count(), 8);
-        }
-    }
-
-    #[test]
-    fn nested_keys_and_escaped_strings_do_not_shadow_root_fields() {
-        let json = Json(
-            r#"{"active_job":{"state":"running"},"note":"escaped \"state\":busy","state":"idle"}"#,
-        );
-        assert_eq!(json.field("state").text(), "idle");
-        assert_eq!(json.field("active_job").field("state").text(), "running");
-        assert_eq!(json.field("note").text(), "escaped \"state\":busy");
-        assert_eq!(Json(r#""\u0041\uD83D\uDE80""#).text(), "A🚀");
-    }
-
-    #[test]
-    fn missing_values_remain_unknown_and_text_is_bounded_and_escaped() {
-        let output = render_layout("{}");
-        assert!(output.contains("no samples"));
-        assert!(output.contains("-- MiB / --"));
-        assert!(render_layout(r#"{"ui_page":"accesses"}"#).contains("no requests yet"));
-        assert_eq!(quote("a\"b\\c\nd"), "\"a\\\"b\\\\c d\"");
-        assert_eq!(quote(&"á".repeat(81)).chars().count(), 82);
-        assert!(quote(&"á".repeat(81)).ends_with("…\""));
-    }
-
-    #[test]
-    fn queue_contains_order_state_and_wait_for_every_active_or_pending_job() {
-        let output = render_layout(
-            r#"{"ui_page":"queue","state":"busy","queue_depth":2,
-            "active_job":{"job_id":"ABCDEF12","state":"running"},"jobs":[
-            {"job_id":"ABCDEF12","state":"running","queue_order":0,"queue_wait_ms":1.5},
-            {"job_id":"12345678","state":"queued","queue_order":1,"queue_wait_ms":23.4},
-            {"job_id":"87654321","state":"queued","queue_order":2,"queue_wait_ms":10}] }"#,
-        );
-        assert!(output.contains("#0 ABCDEF12"));
-        assert!(output.contains("running / 1.5 ms"));
-        assert!(output.contains("#1 12345678"));
-        assert!(output.contains("queued / 23.4 ms"));
-        assert!(output.contains("#2 87654321"));
-    }
-
-    #[test]
-    fn all_eight_accesses_are_reachable_without_duplicates_and_with_all_fields() {
-        let accesses: Vec<_> = (0..8).map(|i| format!(r#"{{"job_id":"JOB{i}","input_bytes":69,"width":640,"height":480,"state":"completed","result":"waited","duration_ms":18.2,"wasm_modules":["wait.wasm"],"wasm_status":"waited"}}"#)).collect();
-        for page in 0..2 {
-            let output = render_layout(&format!(
-                r#"{{"ui_page":"accesses","access_page":{page},"recent_accesses":[{}]}}"#,
-                accesses.join(",")
-            ));
-            assert_eq!(output.matches("\"label\"").count(), 8);
-            assert_eq!(output.matches("\"rows\"").count(), 4);
-            assert!(output.contains("69 B 640x480"));
-            assert!(output.contains("completed / 18.2 ms"));
-            assert!(output.contains("wait.wasm / waited"));
-            for i in 0..8 {
-                assert_eq!(
-                    output.contains(&format!("JOB{i}")),
-                    if page == 0 { i >= 4 } else { i < 4 }
-                );
+    fn all_panels_are_versioned_and_bounded_with_empty_and_dense_inputs() {
+        let access = r#"{"job_id":"01234567-89AB-CDEF-0123-456789ABCDEF","profile":"siglip+dino+ccip+rating+tags","state":"failed","result":"model_missing","width":4000,"height":3000,"input_bytes":4194304,"duration_ms":1234,"cache_events":[{"model":"ccip","disposition":"reused"}]}"#;
+        let history = alloc::vec![access;8].join(",");
+        for page in ["overview","queue","accesses","metadata","usage","network"] {
+            for input in [format!(r#"{{"ui_page":"{page}"}}"#), format!(r#"{{"ui_page":"{page}","access_page":99,"recent_accesses":[{history}]}}"#)] {
+                let result=render_layout(&input);
+                assert!(result.contains("\"hud_version\":2"));
+                assert!(result.matches("\"label\"").count()<=8);
+                assert!(result.matches("\"rows\"").count()<=4);
             }
         }
     }
-
     #[test]
-    fn network_shows_configuration_and_summary_shows_version() {
-        let output = render_layout(
-            r#"{"ui_page":"network","ipv4":"192.0.2.10","port":8085,"endpoint":"192.0.2.10:8085","listener_state":"ready","server_message":"HTTP active","interface":"Wi-Fi/Ethernet","ip_configuration":"automatic","port_configuration":"Info.plist"}"#,
-        );
-        for value in [
-            "192.0.2.10:8085",
-            "IPv4",
-            "PORT",
-            "ready",
-            "HTTP active",
-            "Wi-Fi/Ethernet",
-            "automatic",
-            "Info.plist",
-        ] {
-            assert!(output.contains(value));
-        }
-        assert_eq!(output.matches("\"label\"").count(), 8);
-        assert!(render_layout(r#"{"app_version":"0.1.1 (7)"}"#).contains("0.1.1 (7)"));
+    fn access_history_uses_profile_short_id_status_and_compact_size() {
+        let item=r#"{"job_id":"01234567-89AB-CDEF-0123-456789ABCDEF","profile":"ccip","state":"completed","input_bytes":4194304,"width":4000,"height":3000,"duration_ms":1250}"#;
+        let output=render_layout(&format!(r#"{{"ui_page":"accesses","recent_accesses":[{item}]}}"#));
+        for text in ["ccip","01234567","concluído","4.0 MiB","1.25 s"] { assert!(output.contains(text)); }
+        assert!(!output.contains("89AB-CDEF"));
+    }
+    #[test]
+    fn details_retain_full_id_actual_models_cache_and_stage_times() {
+        let out=render_layout(r#"{"ui_page":"metadata","recent_accesses":[{"job_id":"01234567-89AB-CDEF-0123-456789ABCDEF","profile":"ccip","executed_models":["ccip"],"cache_events":[{"model":"ccip","disposition":"reused"}],"queue_wait_ms":5,"load_ms":1,"infer_ms":22,"decode_ms":4,"duration_ms":32,"state":"completed"}]}"#);
+        for text in ["01234567-89AB-CDEF-0123-456789ABCDEF","ccip: reutilizado","5.0 ms","22.0 ms","4.0 ms"] { assert!(out.contains(text)); }
+        assert_eq!(out.matches("\"label\"").count(),8);
+    }
+    #[test]
+    fn success_denominator_excludes_cancelled_and_rejected() {
+        let out=render_layout(r#"{"completed_jobs":3,"failed_jobs":1,"cancelled_jobs":20,"rejected_jobs":40,"latest_access":{"profile":"ccip","state":"failed","result":"model_missing","duration_ms":5}}"#);
+        assert!(out.contains("75% · 3/4 finalizados"));
+        assert!(out.contains("1 / 20"));assert!(out.contains("40"));
+    }
+    #[test]
+    fn graph_labels_have_real_window_profile_range_and_gaps() {
+        let out=render_layout(r#"{"ui_page":"usage","estimate_profile":"ccip / faixa 2","usage_series":[{"interval_start_s":0,"elapsed_s":2,"usage_percent":0,"latency_ms":null},{"interval_start_s":2,"elapsed_s":12,"usage_percent":1,"latency_ms":120}]}"#);
+        for text in ["ccip / faixa 2","12 s · 2 intervalos","120.0 ms – 120.0 ms","·█","▁▂","Tempo ocupado"] { assert!(out.contains(text),"{text}"); }
+    }
+    #[test]
+    fn network_identifies_app_source_and_hash() {
+        let out=render_layout(r#"{"ui_page":"network","app_version":"0.3.0 (10)","hud_source":"Documents/ui.wasm","hud_hash":"0123456789abcdef9999"}"#);
+        for text in ["0.3.0 (10)","Documents/ui.wasm","0123456789abcdef","Wasm HUD 2"] { assert!(out.contains(text)); }
+    }
+    #[test]
+    fn text_is_bounded_escaped_and_unicode_safe() {
+        assert_eq!(quote("a\"b\\c\nd"), "\"a\\\"b\\\\c d\"");
+        assert_eq!(quote(&"á".repeat(81)).chars().count(),82);
+        assert!(quote(&"á".repeat(81)).ends_with("…\""));
     }
 }

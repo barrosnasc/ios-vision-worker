@@ -4,7 +4,7 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão 0.3.0 (9) acrescenta inferência Core ML sob demanda para SigLIP, DINO,
+A versão 0.3.0 (10) acrescenta inferência Core ML sob demanda para SigLIP, DINO,
 CCIP e Danbooru; os pesos são instalados separadamente em Documents/models/.
 
 Alvo de projeto: **iPhone 17, 512 GB, 8 GB de RAM, A19, no Brasil**. Deployment
@@ -398,24 +398,53 @@ em espera e consulte o estado antes de cancelar um job pendente.
 
 ### Personalizar a tela OLED com `ui.wasm`
 
-O app procura `Documents/ui.wasm`, visível em **Arquivos → No Meu iPhone →
-Vision Worker**. Substitua o arquivo para alterar o conteúdo sem recompilar o IPA;
-a tela atualiza em até dois segundos. Remova-o para voltar à tela SwiftUI nativa.
-Módulo ausente, trap, arquivo acima de 256 KiB, memória acima de 4 MiB, saída
-acima de 8 KiB, JSON inválido ou layout fora dos limites também usa o fallback.
-O Wasm não controla brilho, Sleep, bloqueio automático, deslocamento de pixels,
-fila ou ação de cancelamento. O botão nativo **Sleep / Acordar** permanece
-acessível mesmo com módulos antigos ou com o fallback ativo.
+O IPA 0.3.0 (10) inclui o **HUD 2** em `bundle/ui.wasm`. Uma cópia em
+`Documents/ui.wasm` continua tendo prioridade; substitua a cópia antiga pelo
+artefato `VisionWorker-Wasm/ui.wasm` ou remova-a para usar o módulo do IPA.
+A tela **Rede** identifica origem, revisão e prefixo SHA-256 do módulo. Ausência,
+trap, ABI/JSON inválido ou limites excedidos ativam a apresentação nativa com
+motivo visível. Módulos antigos continuam válidos, mas Dados/Uso/Rede usam o
+fallback atualizado quando o módulo não declara `hud_version`.
 
-Os botões **Resumo**, **Fila**, **Acessos**, **Dados**, **Uso** e **Rede** navegam pelos dados sem
-reduzir o texto a uma única tela. Resumo mostra versão/build, endpoint, estado,
-memória, térmico, contadores, EMA/confiança e AWAKE/SLEEP. Fila mostra todos os
-jobs ativos/aguardando, posição, estado e espera real (congelada ao iniciar o
-job). Acessos permite percorrer os oito registros recentes em duas páginas de
-quatro, incluindo bytes, dimensões, estado/resultado, duração e módulos/estado
-Wasm. Rede mostra IPv4, porta, listener, mensagem do servidor e origem da
-configuração de IP/porta. O conteúdo pode rolar; Sleep e cancelamento ficam fora
-da rolagem. Os mesmos dados estão disponíveis no fallback nativo.
+O cabeçalho nativo, presente nos seis painéis, separa disponibilidade, etapa
+instrumentada, modelo no slot e quantidade aguardando. As etapas são leitura de
+metadados, Wasm, validação, carga, preparo e inferência; `active_model` permanece
+nulo até a carga real. O snapshot atualiza em até aproximadamente 500 ms enquanto
+ocupado e 2 s ocioso. Nenhuma percentagem de progresso é inventada.
+
+**Resumo** mostra último resultado com perfil/cache, recursos e contadores.
+**Fila** agrupa modelo/steps, estado, ID curto e espera por job. **Acessos** mostra
+quatro registros compactos por página; **Dados** preserva ID completo, tentativas,
+eventos reais de cache e tempos fila/preparo/carga/inferência. Um expansor nativo
+mantém pedido/metadados/análise completos. A consulta de Dados e páginas antigas
+é ancorada por IDs: novas conclusões não mudam o registro em leitura, enquanto
+estiver retido na janela de 64 jobs. Voltar à primeira página de Acessos retoma
+a atualização ao vivo.
+
+**Uso** identifica a média geral (sucessos sem espera de teste), o último perfil e
+a EMA com perfil/steps e faixa de bytes. `cache_events` distingue `loaded`,
+`reused` e `switched`, sem limiar arbitrário de tempo. Uma reutilização pode ter
+`load_ms` positivo pela leitura/validação do manifest. Os tempos resumidos seguem
+também para `recent_accesses`; etapas medidas antes de falhas são preservadas.
+A duração total inclui fila. Sucesso usa `completed_jobs / (completed_jobs +
+failed_jobs)`; `cancelled_jobs` é separado e `rejected_jobs` conta somente tentativas
+recusadas na admissão do worker (incluindo ID duplicado), não erros de parsing
+HTTP. Cancelamentos e recusas continuam fora da EMA e dos contadores de conclusão.
+
+As sparklines distinguem zero, atividade positiva baixa e ausência de conclusão.
+Tempo ocupado tem escala fixa 0–100%; latência mostra mín/máx e escala automática.
+A janela usa timestamps reais, incluindo `interval_start_s`, sem fabricar pontos
+após pausas. O gráfico de latência inclui somente conclusões elegíveis; um job
+longo ainda em execução pode ocupar a FIFO sem produzir amostra de latência.
+
+Fontes operacionais usam os estilos body/callout e respeitam Dynamic Type; os
+controles têm alvos de pelo menos 44 pt. Fundo preto, margens de 18 pt e safe area
+preservada. Sleep/Acordar/cancelamento ficam fora da rolagem e do pixel shift;
+apenas o conteúdo informativo se desloca. Sleep/brilho/idle timer continuam no
+host. O renderer aceita oito linhas/quatro seções e entrada de 16 KiB. Se o
+snapshot crescer, detalhes redundantes de acessos não selecionados são omitidos
+somente no JSON Wasm; os oito resumos, detalhes selecionados e dados nativos
+permanecem disponíveis. Excesso restante usa fallback com motivo explícito.
 
 ABI com a memória linear exportada como `memory` e buffers UTF-8:
 
@@ -445,9 +474,9 @@ os oito mais recentes. São metadados; bytes das imagens não são retidos.
 A saída aceita `title`, `subtitle`, `sections` (até quatro; cada seção tem
 `title` e `rows`) ou `rows` simples, com máximo total de oito linhas, e
 `show_cancel_button`. Cada linha exige `label`, `value` e `tone`: `normal`,
-`accent`, `warning` ou `muted`; textos têm limite de 80 caracteres. O SwiftUI só
-mostra o botão pedido pelo módulo quando existe job ativo e executa o
-cancelamento no worker nativo.
+`accent`, `warning` ou `muted`; textos têm limite de 80 caracteres. O campo `show_cancel_button` permanece aceito por compatibilidade; o host
+mantém cancelamento acessível sempre que existe job ativo, independentemente
+do layout Wasm, e executa a ação no worker nativo.
 
 O exemplo `ios/VisionWorker/Examples/ui-transparent-hud.rs` renderiza o painel
 selecionado pelo host, mantendo até oito linhas e quatro seções por página.
@@ -461,7 +490,7 @@ rustc --edition=2021 --target wasm32-unknown-unknown --crate-type=cdylib \
   ios/VisionWorker/Examples/ui-transparent-hud.rs -o ui.wasm
 ```
 
-Copie `ui.wasm` para **Arquivos → No Meu iPhone → Vision Worker**. O exemplo
+Copie `ui.wasm` para **Arquivos → No Meu iPhone → Vision Worker** para substituir o módulo do bundle. O exemplo
 usa allocator próprio, não importa WASI, e usa os campos de estado recebidos.
 O teto de brilho em 12% e o pixel shift de 30 segundos são ativados manualmente
 pelo **Sleep**; Sleep e idle timer permanecem sob controle do app.
