@@ -37,6 +37,37 @@ final class PipelineInputTests: XCTestCase {
         XCTAssertThrowsError(try PipelineInput.parse(HTTPRequest(method: "POST", path: "/pipelines/run",
             headers: ["content-type": "multipart/form-data; boundary=test-boundary"], body: body.dropLast(10))))
     }
+    func testJobIDFromHeaderQueryJSONAndMultipartAndGeneratedFallback() throws {
+        let id = UUID()
+        let header = HTTPRequest(method: "POST", path: "/pipelines/run",
+            headers: ["content-type": "image/png", "x-job-id": id.uuidString], body: Data([1]))
+        XCTAssertEqual(try PipelineInput.parse(header).jobID, id)
+        var query = header
+        query.query["job_id"] = id.uuidString.lowercased()
+        XCTAssertEqual(try PipelineInput.parse(query).jobID, id)
+        query = HTTPRequest(method: "POST", path: "/pipelines/run", headers: ["content-type": "image/png"],
+            body: Data([1]), query: ["job_id": id.uuidString])
+        XCTAssertEqual(try PipelineInput.parse(query).jobID, id)
+        let json = try JSONSerialization.data(withJSONObject: ["job_id": id.uuidString, "image_base64": "AQ=="])
+        XCTAssertEqual(try PipelineInput.parse(HTTPRequest(method: "POST", path: "/pipelines/run",
+            headers: ["content-type": "application/json"], body: json)).jobID, id)
+        let form = "--b\r\nContent-Disposition: form-data; name=\"image\"; filename=\"f\"\r\n\r\nx\r\n--b\r\nContent-Disposition: form-data; name=\"job_id\"\r\n\r\n\(id)\r\n--b--\r\n"
+        XCTAssertEqual(try PipelineInput.parse(HTTPRequest(method: "POST", path: "/pipelines/run",
+            headers: ["content-type": "multipart/form-data; boundary=b"], body: Data(form.utf8))).jobID, id)
+        let automatic = HTTPRequest(method: "POST", path: "/pipelines/run", headers: ["content-type": "image/png"], body: Data([1]))
+        XCTAssertNotEqual(try PipelineInput.parse(automatic).jobID, try PipelineInput.parse(automatic).jobID)
+    }
+
+    func testInvalidAndConflictingJobIDsAreRejected() {
+        for fields in [["job_id": ""], ["job_id": "not-a-uuid"], ["job_id": UUID().uuidString]] {
+            let request = HTTPRequest(method: "POST", path: "/pipelines/run",
+                headers: ["content-type": "image/png", "x-job-id": UUID().uuidString], body: Data([1]), query: fields)
+            XCTAssertThrowsError(try PipelineInput.parse(request)) { error in
+                XCTAssertEqual((error as? InferenceError)?.code, "invalid_job_id")
+            }
+        }
+    }
+
     func testInvalidOptionsAndAmbiguousPayloadsAreRejected() throws {
         for query in [["thumb_max_size": "0"], ["thumb_max_size": "4097"], ["thumb_max_size": "2.5"],
                       ["thumb_quality": "nan"], ["thumb_quality": "-0.01"], ["thumb_quality": "1.01"]] {

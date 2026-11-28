@@ -547,6 +547,77 @@ a 256 KiB, memória linear a 4 MiB e tabela a 1024 elementos. Instale regras
 locais confiáveis: esta versão do interpretador não interrompe loops pelo tempo,
 e uma regra que não termina ocupa a FIFO até reiniciar o app.
 
+### Cancelamento para clientes que disputam o mesmo trabalho
+
+`GET /health` anuncia **`"supports_cancel": true`**, independentemente do suporte
+JXL. Cancelamento é uma operação de controle, não um step de imagem.
+`POST /pipelines/run` aceita UUID opcional em `job_id` na query, no campo
+multipart (ou JSON), ou no header `X-Job-ID`. Sem ID, o servidor gera um UUID.
+IDs inválidos/conflitantes retornam 400; header e query podem repetir o mesmo
+UUID. Campos duplicados entre query e payload são rejeitados. IDs admitidos
+já existentes retornam 409. Use um UUID novo por imagem/tentativa.
+
+O actor WorkerService é o registro em memória: associa o ID ao Task ativo ou
+à continuação na FIFO, e retira a referência aos dados/Task ao terminar com
+sucesso, erro ou cancelamento. Retém somente os últimos 64 estados terminais
+para consulta/idempotência, sem imagens/vetores. Após essa janela (ou reinício),
+um ID terminal antigo retorna `not_found`. A visibilidade começa na admissão;
+um cancelamento antes de o POST ser admitido também retorna `not_found`.
+O cliente deve consultar `/pipelines/jobs/{id}` até observar `queued`/`running`
+antes de cancelar quando precisar de confirmação; não há tombstones de
+cancelamento para IDs ainda desconhecidos.
+
+As rotas aditivas leves e idempotentes são:
+
+- `POST /jobs/{job_id}/cancel` (pode ter corpo vazio, sem Content-Length);
+- `DELETE /jobs/{job_id}`;
+- `POST /jobs/cancel`, JSON `{"job_ids":["UUID", "UUID"]}`: 1–64 IDs e até 8 KiB.
+  Valida o lote inteiro antes de cancelar e retorna `{"results":[...]}` em ordem,
+  incluindo IDs repetidos; não faz fail-fast por ID inexistente.
+
+A resposta individual contém `job_id`, `status`, `state` (quando conhecido) e `capacity_released`.
+`status` é `canceled` (cancelamento aceito, inclusive repetido),
+`already_finished` (concluído/com erro) ou `not_found` (desconhecido/expirado).
+O POST individual retorna 202 enquanto `state: "cancelling"` e
+`capacity_released: false`; os demais resultados retornam 200. Lotes retornam
+200 com o estado individual de cada ID. O POST original cancelado retorna 409
+com `state: "cancelled"`, sem thumbnail/base64. As rotas legadas abaixo mantêm
+seus códigos/estados existentes (`cancelled` com duas letras l).
+
+**Capacidade:** cancelar um job pendente remove-o e libera sua vaga na FIFO
+imediatamente. Em voo, o Task e a flag thread-safe de GCD são sinalizados;
+checagens antes/depois de decode/resize, conversão RGB e encoding descartam o
+resultado antes da cópia/base64 quando possível. ImageIO/libjxl e prediction
+Core ML síncronos não oferecem interrupção forçada segura. A execução ativa
+só libera o slot **depois de a chamada nativa retornar**, com limpeza de buffers;
+não há lane paralela nem avanço antecipado da FIFO. Para abrir capacidade de
+espera imediatamente, cancele também um job pendente. Cancelar não altera o
+slot ML por conta própria; cancelados ficam fora de completed/failed/EMA.
+
+O HTTP observa FIN/RST durante a execução e encaminha cancelamento ao worker;
+clientes deste protocolo de uma requisição por conexão devem manter a conexão
+aberta até a resposta (sem half-close da escrita ou pipelining). Timeout e
+parada do servidor também sinalizam cancelamento.
+
+```bash
+WORKER=http://192.168.1.50:8085
+JOB_ID=$(uuidgen)
+curl -sS "$WORKER/health" | jq -e '.supports_cancel == true'
+curl -sS -H 'Content-Type: image/jpeg' --data-binary @foto.jpg \
+  "$WORKER/pipelines/run?steps=thumbnail&job_id=$JOB_ID" > /tmp/thumbnail-result.json &
+# Consulte até observar queued/running; um thumbnail pequeno pode já ter terminado.
+curl -sS "$WORKER/pipelines/jobs/$JOB_ID"
+curl -sS -X POST "$WORKER/jobs/$JOB_ID/cancel"
+curl -sS -X DELETE "$WORKER/jobs/$JOB_ID"
+curl -sS -H 'Content-Type: application/json' \
+  -d "{\"job_ids\":[\"$JOB_ID\"]}" "$WORKER/jobs/cancel"
+```
+
+Os XCTest cobrem IDs por todos os envelopes, cancelamento pendente liberando
+capacidade, cancelamento ativo sem sobreposição de operações nativas, limpeza
+em sucesso/erro/cancelamento, repetição/IDs desconhecidos, lote inválido sem
+efeitos parciais, descoberta em health e cancelamento ao atravessar GCD.
+
 ### Consultar e cancelar jobs
 
 `POST /pipelines/run` retorna o UUID do job em `job_id`. Para poder consultar

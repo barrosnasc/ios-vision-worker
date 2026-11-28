@@ -92,10 +92,14 @@ actor JXLThumbnailRenderer: ThumbnailRendering {
     }
     private var encoders: Encoders?
     private let allowNative: Bool
-    private let queue = DispatchQueue(label: "br.com.visionworker.thumbnail", qos: .utility)
+    private let queue: DispatchQueue
     static let typeIdentifier = "public.jpeg-xl"
 
-    init(allowNative: Bool = false) { self.allowNative = allowNative }
+    init(allowNative: Bool = false,
+         queue: DispatchQueue = DispatchQueue(label: "br.com.visionworker.thumbnail", qos: .utility)) {
+        self.allowNative = allowNative
+        self.queue = queue
+    }
 
     private func checkedEncoders() async -> Encoders {
         if let encoders { return encoders }
@@ -136,29 +140,44 @@ actor JXLThumbnailRenderer: ThumbnailRendering {
         guard supported.available else {
             throw InferenceError(code: "jxl_encoder_unavailable", message: "Encoders JPEG XL indisponíveis; use fail-open local.", status: 501)
         }
-        let encoded: (ThumbnailResult, Bool) = try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                let result: Result<(ThumbnailResult, Bool), Error> = autoreleasepool {
-                    Result {
-                        let thumbnail = try image.thumbnail(maxSize: options.maxSize)
-                        let native: (() throws -> Data)? = supported.native ? { try Self.encodeNative(thumbnail, quality: options.quality) } : nil
-                        let (bytes, nativeFailed) = try Self.encodeWithFallback(thumbnail, quality: options.quality, native: native)
-                        return (ThumbnailResult(dataBase64: bytes.base64EncodedString(), format: "jxl", mimeType: "image/jxl",
-                            width: thumbnail.width, height: thumbnail.height, byteSize: bytes.count), nativeFailed)
+        try Task.checkCancellation()
+        let cancellation = PipelineCancellation()
+        let encoded: (ThumbnailResult, Bool) = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    let result: Result<(ThumbnailResult, Bool), Error> = autoreleasepool {
+                        Result {
+                            try cancellation.check() // may have been cancelled while waiting on GCD
+                            let thumbnail = try image.thumbnail(maxSize: options.maxSize)
+                            try cancellation.check() // skip encode after cancellation during decode/resize
+                            let native: (() throws -> Data)? = supported.native ? { try Self.encodeNative(thumbnail, quality: options.quality) } : nil
+                            let (bytes, nativeFailed) = try Self.encodeWithFallback(thumbnail, quality: options.quality,
+                                native: native, cancellation: cancellation)
+                            try cancellation.check()
+                            let base64 = bytes.base64EncodedString()
+                            try cancellation.check()
+                            return (ThumbnailResult(dataBase64: base64, format: "jxl", mimeType: "image/jxl",
+                                width: thumbnail.width, height: thumbnail.height, byteSize: bytes.count), nativeFailed)
+                        }
                     }
+                    continuation.resume(with: result)
                 }
-                continuation.resume(with: result)
             }
-        }
+        } onCancel: { cancellation.cancel() }
         if encoded.1 { encoders?.native = false }
         try Task.checkCancellation() // both synchronous encoders must exit before FIFO advances
         return encoded.0
     }
 
     nonisolated static func encodeWithFallback(_ image: CGImage, quality: Double,
-                                                native: (() throws -> Data)?) throws -> (Data, Bool) {
-        if let native, let bytes = try? native(), hasJXLSignature(bytes) { return (bytes, false) }
-        return (try RustJXLEncoder.encode(image, quality: quality), native != nil)
+                                                native: (() throws -> Data)?, cancellation: PipelineCancellation? = nil) throws -> (Data, Bool) {
+        try cancellation?.check()
+        if let native, let bytes = try? native(), hasJXLSignature(bytes) {
+            try cancellation?.check()
+            return (bytes, false)
+        }
+        try cancellation?.check() // cancellation must not trigger a fallback encode
+        return (try RustJXLEncoder.encode(image, quality: quality, cancellation: cancellation), native != nil)
     }
 
     nonisolated static func hasJXLSignature(_ data: Data) -> Bool {

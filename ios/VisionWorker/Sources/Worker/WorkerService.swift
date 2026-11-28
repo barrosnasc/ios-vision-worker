@@ -23,11 +23,13 @@ struct WorkerSnapshot: Codable, Sendable {
     var estimateProfile: String? = nil
     var supportedSteps: [String] = []
     var thumbnailsGenerated: Int = 0
+    var supportsCancel: Bool = true
 
     // O contrato HTTP exige active_model e estimated_ms mesmo quando nulos.
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(supportedSteps, forKey: .supportedSteps)
+        try container.encode(supportsCancel, forKey: .supportsCancel)
         try container.encode(thumbnailsGenerated, forKey: .thumbnailsGenerated)
         try container.encode(modelObservation, forKey: .modelObservation)
         try container.encode(cancelledJobs, forKey: .cancelledJobs)
@@ -116,6 +118,14 @@ struct JobStatus: Encodable, Sendable {
     var access: JobAccessTrace? = nil
 }
 
+/// Acceptance of cancellation is distinct from draining synchronous native work.
+struct JobCancellationResult: Encodable, Sendable {
+    let jobID: UUID
+    let status: String
+    let state: JobState?
+    let capacityReleased: Bool
+}
+
 struct JobObservation: Codable, Sendable {
     let jobID: UUID
     let state: JobState
@@ -185,7 +195,7 @@ actor WorkerService {
     private let maximumWaitingJobs: Int
     private var machine = WorkerStateMachine()
     private var waiting: [Job] = []
-    private var running: (id: UUID, request: JobRequestSummary, queueWaitMS: Double, task: Task<PipelineOutput, Error>)?
+    private var running: (id: UUID, request: JobRequestSummary, queueWaitMS: Double, task: Task<PipelineOutput, Error>, cancelRequested: Bool)?
     private var recent: [JobStatus] = []
     private var recentAccesses: [JobAccessTrace] = []
     private let maximumRecentJobs = 64
@@ -240,6 +250,7 @@ actor WorkerService {
             for job in abandoned {
                 finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)))
             }
+            running?.cancelRequested = true
             running?.task.cancel()
             Task { await cache.releaseActiveModel() }
         }
@@ -283,7 +294,7 @@ actor WorkerService {
         let now = DispatchTime.now().uptimeNanoseconds
         var jobs: [JobObservation] = []
         if let running {
-            jobs.append(JobObservation(jobID: running.id, state: running.task.isCancelled ? .cancelling : .running,
+            jobs.append(JobObservation(jobID: running.id, state: (running.cancelRequested || running.task.isCancelled) ? .cancelling : .running,
                                        queueWaitMS: running.queueWaitMS, queueOrder: 0, request: running.request))
         }
         jobs += waiting.enumerated().map { index, job in
@@ -295,7 +306,7 @@ actor WorkerService {
 
     func status(id: UUID) -> JobStatus? {
         if let running, running.id == id {
-            return JobStatus(jobID: id, state: running.task.isCancelled ? .cancelling : .running, request: running.request)
+            return JobStatus(jobID: id, state: (running.cancelRequested || running.task.isCancelled) ? .cancelling : .running, request: running.request)
         }
         if let job = waiting.first(where: { $0.id == id }) {
             return JobStatus(jobID: id, state: .queued, request: job.request)
@@ -308,10 +319,26 @@ actor WorkerService {
             let job = waiting.remove(at: index)
             finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(id)))
         } else if let running, running.id == id {
+            self.running?.cancelRequested = true
             running.task.cancel()
         }
         return status(id: id)
     }
+
+    func cancelResult(id: UUID) -> JobCancellationResult {
+        // Actor-isolated lookup + cancellation: completion cannot interleave.
+        let job = cancel(id: id)
+        let outcome: String
+        switch job?.state {
+        case .queued, .running, .cancelling, .cancelled: outcome = "canceled"
+        case .completed, .failed: outcome = "already_finished"
+        case nil: outcome = "not_found"
+        }
+        return JobCancellationResult(jobID: id, status: outcome, state: job?.state,
+                                     capacityReleased: job?.state != .cancelling && job?.state != .running && job?.state != .queued)
+    }
+
+    func cancelResults(ids: [UUID]) -> [JobCancellationResult] { ids.map { cancelResult(id: $0) } }
 
     private func finish(_ job: Job, state: JobState, result: Result<JobResponse, Error>, trace: JobAccessTrace? = nil) {
         switch state {
@@ -439,12 +466,15 @@ actor WorkerService {
                 return try await pipeline.execute(imageData: data, waitMS: waitMS, selection: selection)
             }
             telemetry.setBusy(true, now: start)
-            running = (job.id, job.request, Self.milliseconds(start - job.submittedAt), task)
+            running = (job.id, job.request, Self.milliseconds(start - job.submittedAt), task, false)
             let result = await task.result
             let queueWaitMS = Self.milliseconds(start - job.submittedAt)
             telemetry.setBusy(false, now: DispatchTime.now().uptimeNanoseconds)
+            // Cancellation and completion are linearized by this actor, even
+            // if the native Task finished just before cancel reached the actor.
+            let cancelled = task.isCancelled || running?.cancelRequested == true
             running = nil
-            if task.isCancelled {
+            if cancelled {
                 let trace: JobAccessTrace
                 switch result {
                 case .success(let output):

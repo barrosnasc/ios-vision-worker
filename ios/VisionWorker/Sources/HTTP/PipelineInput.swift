@@ -6,6 +6,7 @@ struct PipelineInput: Sendable {
     let data: Data
     let contentType: String
     let selection: PipelineSelection
+    let jobID: UUID
 
     static func parse(_ request: HTTPRequest) throws -> Self {
         var fields = request.query
@@ -24,6 +25,7 @@ struct PipelineInput: Sendable {
                 var steps: [String]?
                 var thumb_max_size: Int?
                 var thumb_quality: Double?
+                var job_id: String?
             }
             let payload: Payload
             do { payload = try JSONDecoder().decode(Payload.self, from: request.body) }
@@ -34,6 +36,7 @@ struct PipelineInput: Sendable {
             if let steps = payload.steps { try add("steps", steps.joined(separator: ",")) }
             if let size = payload.thumb_max_size { try add("thumb_max_size", String(size)) }
             if let quality = payload.thumb_quality { try add("thumb_quality", String(quality)) }
+            if let id = payload.job_id { try add("job_id", id) }
         case "multipart/form-data":
             let parts = try multipart(request.body, contentType: imageType)
             guard let file = parts["image"] ?? parts["file"], !(parts["image"] != nil && parts["file"] != nil) else {
@@ -41,7 +44,7 @@ struct PipelineInput: Sendable {
             }
             image = file.data; imageType = file.contentType ?? "application/octet-stream"
             for (name, part) in parts where name != "image" && name != "file" {
-                guard ["models", "steps", "thumb_max_size", "thumb_quality"].contains(name), part.data.count <= 1024,
+                guard ["models", "steps", "thumb_max_size", "thumb_quality", "job_id"].contains(name), part.data.count <= 1024,
                       let value = String(data: part.data, encoding: .utf8) else { throw invalid("Campo multipart inválido.") }
                 if name == "steps" || name == "models", value.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[") {
                     guard let tokens = try? JSONDecoder().decode([String].self, from: part.data) else { throw invalid("Lista multipart inválida.") }
@@ -67,7 +70,17 @@ struct PipelineInput: Sendable {
         }
         try options.validate()
         selection.thumbnailOptions = options
-        return Self(data: image, contentType: imageType, selection: selection)
+        let identifiers = [fields["job_id"], request.headers["x-job-id"]].compactMap { $0 }
+        let ids = try identifiers.map { value -> UUID in
+            guard let id = UUID(uuidString: value) else {
+                throw InferenceError(code: "invalid_job_id", message: "job_id e X-Job-ID devem ser UUIDs.", status: 400)
+            }
+            return id
+        }
+        guard Set(ids).count <= 1 else {
+            throw InferenceError(code: "invalid_job_id", message: "Identificadores de job conflitantes.", status: 400)
+        }
+        return Self(data: image, contentType: imageType, selection: selection, jobID: ids.first ?? UUID())
     }
 
     private struct Part { let data: Data; let contentType: String? }

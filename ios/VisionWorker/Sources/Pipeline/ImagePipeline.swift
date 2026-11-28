@@ -121,6 +121,7 @@ struct ImageIOPipeline: ImagePipeline {
         do {
             inference?.reportActivity(.analysis, model: nil)
             let wasmResult = try await wasm.processMetadata(metadata, waitMS: waitMS)
+            try Task.checkCancellation()
             var output = PipelineOutput(image: metadata, metadataMS: milliseconds, wasm: wasmResult)
             var thumbnailStart: UInt64?
             do {
@@ -129,6 +130,7 @@ struct ImageIOPipeline: ImagePipeline {
                 if selection.includesThumbnail, !(await thumbnails.isAvailable()) {
                     throw InferenceError(code: "jxl_encoder_unavailable", message: "Encoders JPEG XL indisponíveis; use fail-open local.", status: 501)
                 }
+                try Task.checkCancellation()
                 if !selection.models.isEmpty {
                     guard let inference else { throw InferenceError(code: "inference_unavailable", message: "Runner Core ML ausente.", status: 503) }
                     output.inference = try await inference.run(imageData: imageData, metadata: metadata, selection: selection.modelSelection, shared: shared)

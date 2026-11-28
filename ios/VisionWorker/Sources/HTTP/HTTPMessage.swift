@@ -124,7 +124,11 @@ struct HTTPRequestParser {
                 expectsContinue = true
             }
             let method = String(requestLine[0])
-            if method == "POST", headers["content-length"] == nil {
+            let target = String(requestLine[1])
+            let path = String(requestLine[1].split(separator: "?", maxSplits: 1)[0])
+            let segments = path.split(separator: "/")
+            let emptyCancel = segments.count == 3 && segments[0] == "jobs" && segments[2] == "cancel"
+            if method == "POST", headers["content-length"] == nil, !emptyCancel {
                 throw HTTPFailure(status: 411, code: "length_required", message: "Informe Content-Length.")
             }
             let rawLength = headers["content-length"] ?? "0"
@@ -133,14 +137,12 @@ struct HTTPRequestParser {
             guard length <= Self.maximumBodyBytes else {
                 throw HTTPFailure(status: 413, code: "body_too_large", message: "Limite de imagem: 12 MiB.")
             }
-            let target = String(requestLine[1])
             guard let components = URLComponents(string: "http://localhost" + target), components.fragment == nil else { throw malformed() }
             var query: [String: String] = [:]
             for item in components.queryItems ?? [] {
                 guard query[item.name] == nil else { throw malformed() }
                 query[item.name] = item.value ?? ""
             }
-            let path = String(requestLine[1].split(separator: "?", maxSplits: 1)[0])
             head = (method, path, headers, length, query)
             // Normalizar índices de Data antes de receber novos fragmentos.
             buffer = Data(buffer[boundary.upperBound...])

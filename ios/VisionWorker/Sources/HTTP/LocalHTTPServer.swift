@@ -170,6 +170,7 @@ private final class HTTPConnection: @unchecked Sendable {
                         guard !Task.isCancelled, let self else { return }
                         self.queue.async { self.send(response) }
                     }
+                    self.watchDisconnect()
                 } else if error != nil || complete {
                     self.send(.failure(400, code: "incomplete_request", message: "Corpo incompleto."))
                 } else {
@@ -187,6 +188,17 @@ private final class HTTPConnection: @unchecked Sendable {
             } catch {
                 self.send(.failure(400, code: "invalid_request", message: "Requisição inválida."))
             }
+        }
+    }
+
+    private func watchDisconnect() {
+        // A pending receive is required to observe FIN/RST while a pipeline is
+        // running. This protocol supports one request per connection, no
+        // pipelining or write-half-close while waiting for the response.
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, complete, error in
+            guard let self, !self.finished else { return }
+            if complete || error != nil || !(data?.isEmpty ?? true) { self.cancel() }
+            else { self.watchDisconnect() }
         }
     }
 

@@ -13,6 +13,13 @@ final class HTTPRequestParserTests: XCTestCase {
         XCTAssertEqual(request.body, Data([0, 255, 13, 10]))
     }
 
+    func testIndividualCancelAllowsEmptyPOSTWithoutContentLength() throws {
+        var parser = HTTPRequestParser()
+        let request = try XCTUnwrap(parser.append(Data("POST /jobs/\(UUID())/cancel HTTP/1.1\r\n\r\n".utf8)))
+        XCTAssertTrue(request.body.isEmpty)
+        assertFailure("POST /jobs/cancel HTTP/1.1\r\n\r\n", 411)
+    }
+
     func testRejectsAmbiguousLengthsAndChunked() {
         assertFailure("POST /pipelines/run HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", 400)
         assertFailure("POST /pipelines/run HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", 501)
@@ -31,6 +38,7 @@ final class HTTPRequestParserTests: XCTestCase {
             jobs: [], recentAccesses: []
         ))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+        XCTAssertEqual(object["supports_cancel"] as? Bool, true)
         XCTAssertTrue(object["active_model"] is NSNull)
         XCTAssertTrue(object["estimated_ms"] is NSNull)
         XCTAssertEqual((object["recent_accesses"] as? [Any])?.count, 0)

@@ -207,6 +207,55 @@ final class ThumbnailTests: XCTestCase {
         XCTAssertLessThan(thumbnail.byteSize * 3, try XCTUnwrap(lossless.thumbnail).byteSize)
     }
 
+    func testCancelledGCDThumbnailSkipsDecodeAndFreesItsQueuedWork() async throws {
+        let queue = DispatchQueue(label: "test.thumbnail.cancel")
+        let renderer = JXLThumbnailRenderer(queue: queue)
+        let available = await renderer.isAvailable()
+        XCTAssertTrue(available)
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { continuation.resume(); hold.wait() }
+        }
+        let request = RequestImage(data: Data("must never decode".utf8),
+            metadata: ImageMetadata(width: 8, height: 8, format: "test", frameCount: 1))
+        let task = Task { try await renderer.render(request, options: ThumbnailOptions()) }
+        // The queue is held so cancellation lands before decode, independent of
+        // codec speed. No main-thread blocking or large image timing assumption.
+        try await Task.sleep(for: .milliseconds(20))
+        task.cancel()
+        hold.signal()
+        do { _ = try await task.value; XCTFail("Expected cancellation") }
+        catch is CancellationError { }
+        catch { XCTFail("Decode/encode must not start after cancel: \(error)") }
+        XCTAssertEqual(request.decodeCount, 0)
+        let valid = try fixture(width: 8, height: 8)
+        let pipeline = ImageIOPipeline(wasm: wasm(), thumbnails: renderer)
+        let next = try await pipeline.execute(imageData: valid, waitMS: nil,
+            selection: PipelineSelection.parse(models: nil, steps: "thumbnail"))
+        _ = try decoded(XCTUnwrap(next.thumbnail))
+    }
+
+    func testCancellationBeforeOrDuringNativeEncodeNeverStartsRustFallback() async throws {
+        let bytes = try fixture(width: 8, height: 8)
+        try await Task.detached(priority: .utility) {
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            for before in [true, false] {
+                let cancellation = PipelineCancellation()
+                if before { cancellation.cancel() }
+                do {
+                    _ = try JXLThumbnailRenderer.encodeWithFallback(image, quality: 0.8, native: {
+                        if before { XCTFail("Pre-cancelled encode must never execute") }
+                        cancellation.cancel()
+                        throw InferenceError(code: "jxl_encoding_failed", message: "native stopped")
+                    }, cancellation: cancellation)
+                    XCTFail("Must propagate cancellation instead of encoding fallback")
+                } catch is CancellationError { }
+            }
+        }.value
+    }
+
     func testNativeFinalizationFailureFallsBackToRustInsteadOfUnavailable() async throws {
         let bytes = try fixture(width: 17, height: 9)
         let encoded = try await Task.detached(priority: .utility) {
