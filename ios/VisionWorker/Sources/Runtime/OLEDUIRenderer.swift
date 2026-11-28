@@ -57,6 +57,7 @@ struct OLEDUIInput: Codable, Sendable {
     let interface: String
     let ipConfiguration: String
     let portConfiguration: String
+    let sleepMode: Bool
 
     enum CodingKeys: String, CodingKey {
         case state, ipv4, port, jobs, confidence, endpoint, interface, recentAccesses = "recent_accesses"
@@ -65,9 +66,10 @@ struct OLEDUIInput: Codable, Sendable {
         case failedJobs = "failed_jobs", estimatedMS = "estimated_ms"
         case listenerState = "listener_state", ipConfiguration = "ip_configuration"
         case portConfiguration = "port_configuration"
+        case sleepMode = "sleep_mode"
     }
 
-    init(snapshot: WorkerSnapshot, ipv4: String, port: UInt16, listenerState: String) {
+    init(snapshot: WorkerSnapshot, ipv4: String, port: UInt16, listenerState: String, sleepMode: Bool = false) {
         state = snapshot.state.rawValue
         self.ipv4 = ipv4
         self.port = port
@@ -89,6 +91,7 @@ struct OLEDUIInput: Codable, Sendable {
         interface = "IPv4 local (Wi-Fi/Ethernet)"
         ipConfiguration = "Auto detectada pela interface en*"
         portConfiguration = "Info.plist WorkerPort; padrão 8085"
+        self.sleepMode = sleepMode
         recentAccesses = snapshot.recentAccesses.suffix(8).map(Access.init)
     }
 

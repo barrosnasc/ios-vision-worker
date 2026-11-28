@@ -9,6 +9,7 @@ final class AppState: ObservableObject {
     @Published private(set) var isWorkerActive = false
     @Published private(set) var listenerState = "starting"
     @Published private(set) var oledLayout: OLEDLayout?
+    @Published private(set) var isSleepMode = false
     let port: UInt16
     let appVersion: String
 
@@ -17,8 +18,12 @@ final class AppState: ObservableObject {
     private var monitorTask: Task<Void, Never>?
     private var displayGuardTask: Task<Void, Never>?
     private var foreground = false
+    private var sceneIsActive = false
     private var lifecycleGeneration: UInt64 = 0
     private var listenerGeneration: UInt64?
+    private let readBrightness: @MainActor () -> CGFloat
+    private let writeBrightness: @MainActor (CGFloat) -> Void
+    private let setIdleTimerDisabled: @MainActor (Bool) -> Void
 
     func cancelRunningJob() {
         guard let id = snapshot?.jobs.first(where: { $0.state == .running || $0.state == .cancelling })?.jobID else { return }
@@ -29,7 +34,14 @@ final class AppState: ObservableObject {
         Task { @MainActor [weak self] in await self?.handle(status) }
     }
 
-    init() {
+    init(
+        readBrightness: @escaping @MainActor () -> CGFloat = { UIScreen.main.brightness },
+        writeBrightness: @escaping @MainActor (CGFloat) -> Void = { UIScreen.main.brightness = $0 },
+        setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
+    ) {
+        self.readBrightness = readBrightness
+        self.writeBrightness = writeBrightness
+        self.setIdleTimerDisabled = setIdleTimerDisabled
         let configured = (Bundle.main.object(forInfoDictionaryKey: "WorkerPort") as? NSNumber)?.intValue ?? 8085
         port = UInt16(exactly: configured).flatMap { $0 == 0 ? nil : $0 } ?? 8085
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
@@ -38,7 +50,13 @@ final class AppState: ObservableObject {
     }
 
     func start() {
-        guard !foreground else { return }
+        sceneIsActive = true
+        guard !foreground else {
+            // Returning from an inactive scene can keep the same listener alive.
+            setIdleTimerDisabled(isWorkerActive && sceneIsActive)
+            return
+        }
+        wakeUp()
         foreground = true
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
@@ -46,14 +64,6 @@ final class AppState: ObservableObject {
         serverMessage = "Iniciando…"
         listenerState = "starting"
         server.start(port: port, generation: generation)
-        displayGuardTask = Task { [weak self] in
-            while !Task.isCancelled {
-                if self?.isWorkerActive == true {
-                    UIScreen.main.brightness = min(UIScreen.main.brightness, 0.12)
-                }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
-        }
         monitorTask = Task { [weak self, worker, uiRenderer] in
             while !Task.isCancelled {
                 let snapshot = await worker.snapshot()
@@ -63,7 +73,8 @@ final class AppState: ObservableObject {
                 self?.localIP = ip
                 let port = self?.port ?? 8085
                 let input = OLEDUIInput(snapshot: snapshot, ipv4: ip, port: port,
-                                        listenerState: self?.listenerState ?? "unknown")
+                                        listenerState: self?.listenerState ?? "unknown",
+                                        sleepMode: self?.isSleepMode ?? false)
                 let layout = await Task.detached(priority: .utility) { await uiRenderer.render(input) }.value
                 guard !Task.isCancelled else { return }
                 self?.oledLayout = layout
@@ -73,6 +84,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() async {
+        restoreDisplay()
         guard foreground || listenerGeneration != nil else { return }
         foreground = false
         let listenerToStop = listenerGeneration
@@ -81,14 +93,11 @@ final class AppState: ObservableObject {
         let generation = lifecycleGeneration
         monitorTask?.cancel()
         monitorTask = nil
-        displayGuardTask?.cancel()
-        displayGuardTask = nil
         if let listenerToStop { server.stop(generation: listenerToStop) }
         isWorkerActive = false
         listenerState = "stopped"
         oledLayout = nil
         serverMessage = "Pausado"
-        restoreDisplay()
         await worker.setAccepting(false, generation: generation)
     }
 
@@ -104,9 +113,7 @@ final class AppState: ObservableObject {
             isWorkerActive = true
             listenerState = "ready"
             serverMessage = "HTTP ativo"
-            if originalBrightness == nil { originalBrightness = UIScreen.main.brightness }
-            UIScreen.main.brightness = min(UIScreen.main.brightness, 0.12)
-            UIApplication.shared.isIdleTimerDisabled = true
+            setIdleTimerDisabled(sceneIsActive)
         case .stopped(let listener), .failed(_, let listener):
             guard foreground, lifecycleGeneration == listener,
                   listenerGeneration == listener else { return }
@@ -126,9 +133,37 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func restoreDisplay() {
-        UIApplication.shared.isIdleTimerDisabled = false
-        if let originalBrightness { UIScreen.main.brightness = originalBrightness }
+    func enterSleepMode() {
+        guard !isSleepMode else { return }
+        originalBrightness = readBrightness()
+        isSleepMode = true
+        limitSleepBrightness()
+        displayGuardTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, self?.isSleepMode == true else { return }
+                self?.limitSleepBrightness()
+            }
+        }
+    }
+
+    func wakeUp() {
+        displayGuardTask?.cancel()
+        displayGuardTask = nil
+        isSleepMode = false
+        if let originalBrightness { writeBrightness(originalBrightness) }
         originalBrightness = nil
+    }
+
+    // Synchronous so scene transitions/termination restore the display before any await.
+    func restoreDisplay() {
+        sceneIsActive = false
+        wakeUp()
+        setIdleTimerDisabled(false)
+    }
+
+    private func limitSleepBrightness() {
+        guard isSleepMode else { return }
+        writeBrightness(min(readBrightness(), 0.12))
     }
 }

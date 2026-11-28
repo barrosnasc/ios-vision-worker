@@ -55,17 +55,24 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   Entrada/saída são JSON UTF-8 na memória linear: `alloc(i32)->i32` devolve a
   área de entrada e `render_ui(i32,i32)->i64` devolve `(out_ptr << 32) | out_len`.
   Limitar a saída a 8 linhas e 4 seções. Ausência, trap, limite ou JSON inválido
-  usa a OLED SwiftUI nativa. Brilho <=12%, idle timer, pixel shift a cada 30 s
-  e ação de cancelamento continuam no host.
+  usa a OLED SwiftUI nativa. `sleep_mode` é um booleano aditivo na entrada;
+  preservar compatibilidade com módulos antigos. Sleep/Acordar, brilho,
+  idle timer, pixel shift e ação de cancelamento continuam no host.
 - `Models/`: contrato de cache com **1 slot ativo**; liberar explicitamente o
   modelo anterior antes de carregar outro. Teto de planejamento de **~4,5 GB
   de RAM para o processo inteiro**, sujeito ao limite real imposto pelo iOS.
   Nunca interpretar esse teto como memória garantida. Fase 2 não carrega modelos.
-- `UI/`: fundo preto, brilho baixo temporário, deslocamento suave de pixels a
-  cada 30 segundos e `UIApplication.shared.isIdleTimerDisabled = true` apenas
-  enquanto o servidor estiver ativo em primeiro plano. Restaurar brilho e
-  temporizador ao parar ou ir ao background. Pixel shift reduz exposição fixa;
-  não oferece garantia contra burn-in.
+- `UI/`: fundo preto; abrir/retornar ao primeiro plano mantém o brilho normal
+  do iOS e `isSleepMode = false`. O botão nativo **Sleep**, acessível nos layouts
+  nativo e Wasm, salva o brilho atual e ativa manualmente o teto OLED <=12%
+  (sem aumentar brilho menor) e o pixel shift suave a cada 30 segundos.
+  **Acordar** restaura o brilho salvo e interrompe o pixel shift. Sair do
+  primeiro plano, parar o servidor ou receber a notificação de término também
+  sai do Sleep e restaura brilho/temporizador de modo síncrono, antes de awaits.
+  O término forçado não garante callbacks. Manter
+  `UIApplication.shared.isIdleTimerDisabled = true` apenas enquanto o servidor
+  estiver ativo e a cena ativa, independentemente do Sleep. Pixel shift reduz
+  exposição fixa; não oferece garantia contra burn-in.
 
 ## Regras para alterações
 

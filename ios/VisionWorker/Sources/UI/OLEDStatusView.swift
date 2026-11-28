@@ -11,25 +11,41 @@ struct OLEDStatusView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            Group {
+            VStack(alignment: .leading, spacing: 18) {
                 if let layout = appState.oledLayout {
                     customLayout(layout)
                 } else {
                     nativeLayout
                 }
+                sleepButton
             }
             .foregroundStyle(Color(white: 0.45))
             .padding(36)
             .frame(maxWidth: 480)
-            .offset(shifts[shiftIndex])
+            .offset(appState.isSleepMode ? shifts[shiftIndex] : .zero)
         }
-        .task(id: appState.isWorkerActive) {
-            guard appState.isWorkerActive else { return }
+        .task(id: appState.isSleepMode) {
+            shiftIndex = 0
+            guard appState.isSleepMode else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard !Task.isCancelled, appState.isSleepMode else { return }
                 withAnimation(.easeInOut(duration: 2)) { shiftIndex = (shiftIndex + 1) % shifts.count }
             }
         }
+    }
+
+    // Host-owned control: even an older/custom Wasm layout cannot hide the wake action.
+    private var sleepButton: some View {
+        Button(appState.isSleepMode ? "Acordar" : "Sleep") {
+            if appState.isSleepMode { appState.wakeUp() }
+            else { appState.enterSleepMode() }
+        }
+        .font(.caption)
+        .foregroundStyle(Color(white: 0.45))
+        .buttonStyle(.plain)
+        .padding(.vertical, 8)
+        .accessibilityHint(appState.isSleepMode ? "Restaura o brilho anterior" : "Reduz o brilho e ativa o deslocamento OLED")
     }
 
     private var nativeLayout: some View {

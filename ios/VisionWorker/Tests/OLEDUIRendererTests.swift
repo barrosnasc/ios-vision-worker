@@ -24,10 +24,18 @@ final class OLEDUIRendererTests: XCTestCase {
         XCTAssertEqual(json["port_configuration"] as? String, "Info.plist WorkerPort; padrão 8085")
         XCTAssertEqual(json["state"] as? String, "busy")
         XCTAssertEqual(json["confidence"] as? String, "calibrated")
+        XCTAssertEqual(json["sleep_mode"] as? Bool, false)
         let accesses = try XCTUnwrap(json["recent_accesses"] as? [[String: Any]])
         XCTAssertEqual(accesses.first?["input_bytes"] as? Int, 1024)
         XCTAssertEqual(accesses.first?["width"] as? Int, 640)
         XCTAssertEqual(accesses.first?["wasm_modules"] as? [String], ["validate.wasm"])
+    }
+
+    func testSleepModeIsPublishedAsBoolean() throws {
+        let input = OLEDUIInput(snapshot: snapshot(), ipv4: "192.168.1.10", port: 8085,
+                                listenerState: "ready", sleepMode: true)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
+        XCTAssertEqual(json["sleep_mode"] as? Bool, true)
     }
 
     func testWasmMemoryABIProducesSectionsAndCancelControl() async throws {
@@ -38,7 +46,7 @@ final class OLEDUIRendererTests: XCTestCase {
         ))
         try wasm.write(to: file)
         let renderInput = OLEDUIInput(
-            snapshot: snapshot(), ipv4: "192.168.1.10", port: 8085, listenerState: "ready"
+            snapshot: snapshot(), ipv4: "192.168.1.10", port: 8085, listenerState: "ready", sleepMode: true
         )
         let rendered = await OLEDUIRenderer(moduleURL: file).render(renderInput)
         let layout = try XCTUnwrap(rendered)

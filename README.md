@@ -114,9 +114,18 @@ semana**. Este projeto usa um bundle ID e nenhuma extensão. Renove antes dos
 
 Deixe o app aberto em primeiro plano, na mesma LAN do computador. A tela mostra
 versão do app, IPv4 local, porta, estado, temperatura, memória disponível, contadores e o estado do job ativo (ou “nenhum”). O botão discreto “Cancelar job” sinaliza o cancelamento cooperativo. O app
-reduz o brilho a no máximo 12%, desativa o bloqueio automático enquanto o HTTP
-estiver pronto e desloca o conteúdo suavemente a cada 30 segundos. Ao ir ao
-background, encerra o listener e restaura o brilho/bloqueio automático. O iOS
+mantém o brilho configurado no iOS ao abrir ou voltar ao primeiro plano
+(`isSleepMode = false`). O botão **Sleep**, sempre disponível tanto no layout
+nativo quanto no `ui.wasm`, salva o brilho atual, aplica o teto de **12%**
+(sem aumentar um brilho que já esteja abaixo dele) e ativa o deslocamento
+suave de pixels a cada **30 segundos**. **Acordar** restaura o brilho salvo e
+desativa o deslocamento. O Sleep só altera a apresentação; o worker continua
+atendendo normalmente. O bloqueio automático fica desativado enquanto o HTTP
+estiver pronto e a cena ativa, independentemente do Sleep.
+Ao perder o primeiro plano, o app sai do Sleep e restaura o brilho/bloqueio
+automático; no background também encerra o listener. A notificação de término
+do iOS executa a mesma restauração quando entregue; o encerramento forçado não
+garante callbacks. O iOS
 pode suspender o processo; não há suporte a worker permanente em background.
 Ao parar o listener, os jobs já aceitos na fila são finalizados como
 `cancelled` e o job ativo recebe cancelamento cooperativo. A fila só libera o
@@ -274,8 +283,9 @@ Vision Worker**. Substitua o arquivo para alterar o conteúdo sem recompilar o I
 a tela atualiza em até dois segundos. Remova-o para voltar à tela SwiftUI nativa.
 Módulo ausente, trap, arquivo acima de 256 KiB, memória acima de 4 MiB, saída
 acima de 8 KiB, JSON inválido ou layout fora dos limites também usa o fallback.
-O Wasm não controla brilho, bloqueio automático, deslocamento de pixels, fila ou
-ação de cancelamento.
+O Wasm não controla brilho, Sleep, bloqueio automático, deslocamento de pixels,
+fila ou ação de cancelamento. O botão nativo **Sleep / Acordar** permanece
+acessível mesmo com módulos antigos ou com o fallback ativo.
 
 ABI com a memória linear exportada como `memory` e buffers UTF-8:
 
@@ -290,7 +300,10 @@ entrada a 16 KiB, saída a 8 KiB e valida o JSON. A entrada contém `state`,
 `ipv4`, `port`, `endpoint`, `listener_state`, `interface`, `ip_configuration`,
 `port_configuration`, `thermal_state`, `available_memory_mb`, `queue_depth`,
 `active_job`, `jobs`, `completed_jobs`, `failed_jobs`, `estimated_ms`,
-`confidence` e até oito `recent_accesses`. Cada acesso contém bytes, dimensões
+`confidence`, `sleep_mode` (booleano) e até oito `recent_accesses`. O novo campo
+é aditivo: módulos antigos podem ignorá-lo, sem mudar a ABI nem o schema de
+saída. O exemplo Rust mostra `SYSTEM / AWAKE` ou `SYSTEM / SLEEP`; com hosts
+antigos sem esse campo, preserva `SYSTEM / LIVE`. Cada acesso contém bytes, dimensões
 quando disponíveis, estado/resultado, duração e módulos (`validate.wasm`,
 `wait.wasm` ou `fallback`). `/health` inclui até 64 desses resumos; a UI recebe
 os oito mais recentes. São metadados; bytes das imagens não são retidos.
@@ -314,8 +327,9 @@ rustc --edition=2021 --target wasm32-unknown-unknown --crate-type=cdylib \
 
 Copie `ui.wasm` para **Arquivos → No Meu iPhone → Vision Worker**. O exemplo
 usa allocator próprio, não importa WASI, e usa os campos de estado recebidos.
-O limite de brilho em 12%, idle timer e pixel shift de 30 segundos permanecem
-sob controle do app. Instale apenas módulos confiáveis: WasmKit limita tamanho e
+O teto de brilho em 12% e o pixel shift de 30 segundos são ativados manualmente
+pelo **Sleep**; Sleep e idle timer permanecem sob controle do app.
+Instale apenas módulos confiáveis: WasmKit limita tamanho e
 memória, mas não interrompe um módulo que entre em loop infinito.
 
 Há **1 job em execução + até 2 aguardando**, em FIFO. Temperatura `serious` ou

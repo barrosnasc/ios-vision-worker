@@ -349,8 +349,13 @@ fn render_layout(input: &str) -> String {
                 json.field("confidence").text()
             )
         };
+    let system_title = match json.field("sleep_mode").0 {
+        "true" => "SYSTEM / SLEEP",
+        "false" => "SYSTEM / AWAKE",
+        _ => "SYSTEM / LIVE", // Older hosts did not publish sleep_mode.
+    };
     let system = section(
-        "SYSTEM / LIVE",
+        system_title,
         &[
             row(
                 "MEM / THERM",
@@ -420,6 +425,19 @@ fn render_layout(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_status_is_optional_and_does_not_add_rows() {
+        for (input, title) in [
+            (r#"{"sleep_mode":true}"#, "SYSTEM / SLEEP"),
+            (r#"{"sleep_mode":false}"#, "SYSTEM / AWAKE"),
+            ("{}", "SYSTEM / LIVE"),
+        ] {
+            let output = render_layout(input);
+            assert!(output.contains(title));
+            assert_eq!(output.matches("\"label\"").count(), 7);
+        }
+    }
 
     #[test]
     fn nested_keys_and_escaped_strings_do_not_shadow_root_fields() {
