@@ -88,6 +88,7 @@ jobs:
           python -m pip install coremltools==8.3.0 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.1.0
           python tools/test_coreml_tools.py
           python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
+          python tools/generate_yolo_test_fixture.py ios/VisionWorker/Tests/Fixtures
 
       - name: Generate Xcode project
         run: xcodegen generate --spec ios/VisionWorker/project.yml

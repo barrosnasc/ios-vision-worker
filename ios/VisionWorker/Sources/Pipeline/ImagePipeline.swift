@@ -70,7 +70,7 @@ struct ImageIOPipeline: ImagePipeline {
     }
 
     func supportedSteps() async -> [String] {
-        var steps = inference == nil ? [] : ["siglip", "dino", "ccip", "tagger", "tags", "rating"]
+        var steps = inference == nil ? [] : ["siglip", "dino", "ccip", "tagger", "tags", "rating", "yolo", "yolo11"] + YOLOMetadata.roles
         if await thumbnails.isAvailable() { steps.append("thumbnail") }
         return steps
     }

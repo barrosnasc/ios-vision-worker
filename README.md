@@ -319,6 +319,7 @@ python3.11 -m venv .venv-coreml
 .venv-coreml/bin/python -m pip install coremltools==8.3.0 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.1.0
 .venv-coreml/bin/python tools/test_coreml_tools.py
 .venv-coreml/bin/python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
+.venv-coreml/bin/python tools/generate_yolo_test_fixture.py ios/VisionWorker/Tests/Fixtures
 rustup toolchain install 1.96.0 --profile minimal --target wasm32-unknown-unknown
 rustup run 1.96.0 scripts/build-wasm.sh build/wasm
 rustup run 1.96.0 scripts/build-jxl.sh build/jxl
@@ -1000,7 +1001,78 @@ Para preparar os mesmos fixtures em macOS antes de `xcodebuild test`:
 ```bash
 .venv-coreml/bin/python tools/test_coreml_tools.py
 .venv-coreml/bin/python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
+.venv-coreml/bin/python tools/generate_yolo_test_fixture.py ios/VisionWorker/Tests/Fixtures
 ```
 
 Pacotes, fixtures, ONNX, relatórios locais e pesos não entram no Git nem no IPA
 principal. O build sem modelos continua utilizável para metadados/Wasm.
+
+
+## YOLO11: detecção opcional no mesmo slot Core ML
+
+Instale `model.mlpackage` (ou `model.mlmodelc` compilado para iPhone),
+`metadata.json` e `labels.json` de cada role de `build/coreml-models/<role>/`
+em `Documents/models/<role>/`. Roles: `yolo11n` (COCO-80), `vehicle_full`
+(car, motorcycle, bus, truck) e `plate_full3` (plate). Os pesos não entram no IPA.
+Veja o [pipeline de conversão e paridade](tools/README-yolo-coreml.md).
+
+YOLO aceita execução experimental com `coreml_verified=false`; esse campo é
+preservado do metadata fornecido pelo operador, sem converter a simulação Linux
+em certificação. `model_status` diferencia `verified`,
+`unverified_simulation_passed` e `unverified_simulation_failed`. Atualmente o
+COCO reprovou no gate FP16 e os outros dois passaram apenas na simulação Linux.
+Os manifests de embeddings continuam exigindo a paridade certificada anterior.
+
+`GET /health` anuncia `yolo`/`yolo11` e os três roles em `supported_steps`,
+mais `yolo_models` com `installed`, `status`, `coreml_verified`,
+`simulation_passed` e `class_names`. `model_observation` mostra status,
+certificação e `compute_units` do slot realmente carregado. Catálogo lê apenas
+arquivos pequenos numa fila separada; não compila modelos nem espera a prediction.
+`supports_cancel`, `active_model` e os demais campos anteriores permanecem.
+
+```bash
+WORKER='http://192.168.1.50:8085'
+JOB_ID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+curl --fail-with-body --max-time 60 -H 'Content-Type: image/jpeg' \
+  -H "X-Job-ID: $JOB_ID" --data-binary @foto.jpg \
+  "$WORKER/pipelines/run?models=vehicle_full&steps=yolo&conf_threshold=0.25&iou_threshold=0.45&compute_units=cpu_only"
+curl -X POST "$WORKER/jobs/$JOB_ID/cancel"
+```
+
+Também aceita `model_role=plate_full3` em vez de `models`. `steps=yolo`/`yolo11`
+usa o role YOLO selecionado em models; sem models usa yolo11n. Um job aceita um
+único role de detecção, opcionalmente combinado com embeddings/thumbnail. JSON
+(`image_base64`) e multipart (`image`/`file`) aceitam `model_role`,
+`conf_threshold`, `iou_threshold`, `class_agnostic`, `compute_units`,
+`fallback_cpu` e `job_id` com as mesmas regras de duplicatas/UUID da 0.3.4.
+Limiar deve ser finito entre 0 e 1; defaults 0.25/0.45. NMS é por classe,
+argmax por anchor e até 300 detecções, ordenadas por score e anchor para empates.
+`class_agnostic=true` habilita supressão entre classes.
+
+Resposta acrescenta `detections` com `label`, `class_id`, `confidence`,
+`bbox_norm` e `bbox_px` (objetos x/y/width/height), `model_role`,
+`coreml_verified`, `model_status`, `letterbox` e `cache_events`.
+`letterbox.width/height` são as dimensões originais **após orientação EXIF**;
+as caixas usam esse mesmo referencial. `image.width/height/orientation` mantêm
+os metadados codificados anteriores. `letterbox` registra escala, dimensões
+redimensionadas, padding esquerdo/superior; caixas são recortadas à imagem.
+`timings` inclui `decode_ms`, `inference_ms`, `postprocess_ms`, `total_ms` e
+`load_ms`; `infer_ms` continua como alias anterior. Total inclui espera na FIFO.
+Os históricos guardam somente pedidos, modelos e medições, sem caixas/vetores.
+
+O tensor float32 RGB NCHW [1,3,640,640] usa letterbox centralizado, padding 114,
+bilinear e escala 1/255. O sampling bilinear Swift e o decode ImageIO ainda
+precisam ser comparados com os kernels OpenCV/Pillow em imagens reais no iPhone;
+nenhum resultado dos modelos sintéticos de XCTest certifica pesos de produção.
+
+YOLO usa `cpu_only` por padrão. `compute_units` aceita `cpu_gpu`, `cpu_ne` ou
+`all` como opções experimentais explícitas. `fallback_cpu=true` (default) tenta
+CPU após erro recuperável de carga/prediction; não recupera crash do processo,
+travamento de driver ou jetsam. Um fallback também libera o slot anterior antes
+de recarregar. Mudanças de role/backend passam pelo mesmo slot de embeddings,
+com eventos `loaded`/`reused`/`switched`, backend efetivo e `fallback_cpu`.
+Aviso de memória/background/conservação liberam o modelo após a operação nativa
+sair; cancelamento não força interrupção de uma prediction síncrona nem libera
+capacidade da FIFO antes da saída. A memória disponível e o footprint do processo
+são reavaliados entre etapas, com teto de planejamento de 4,5 GB; iOS pode impor
+um limite inferior. Estimativas isolam role, backend e opções de detecção.

@@ -1,0 +1,13 @@
+# Overlay for an existing Ultralytics 8.3.243 / torch 2.9.1 / Python 3.13 env.
+# Install with uv pip --python <export-python> --target build/yolo-export-deps --no-deps -r <this-file>.
+# numpy 2.2.6 / sympy 1.14.0 / typing_extensions 4.15.0 come from that env.
+onnx==1.18.0
+onnxslim==0.1.82
+protobuf==6.33.5
+packaging==25.0
+colorama==0.4.6
+ml-dtypes==0.5.4
+onnxruntime==1.23.2
+flatbuffers==25.9.23
+coloredlogs==15.0.1
+humanfriendly==10.0

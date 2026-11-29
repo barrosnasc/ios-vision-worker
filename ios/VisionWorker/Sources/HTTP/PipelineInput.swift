@@ -26,6 +26,12 @@ struct PipelineInput: Sendable {
                 var thumb_max_size: Int?
                 var thumb_quality: Double?
                 var job_id: String?
+                var model_role: String?
+                var conf_threshold: Double?
+                var iou_threshold: Double?
+                var class_agnostic: Bool?
+                var compute_units: String?
+                var fallback_cpu: Bool?
             }
             let payload: Payload
             do { payload = try JSONDecoder().decode(Payload.self, from: request.body) }
@@ -36,6 +42,12 @@ struct PipelineInput: Sendable {
             if let steps = payload.steps { try add("steps", steps.joined(separator: ",")) }
             if let size = payload.thumb_max_size { try add("thumb_max_size", String(size)) }
             if let quality = payload.thumb_quality { try add("thumb_quality", String(quality)) }
+            if let role = payload.model_role { try add("model_role", role) }
+            if let conf = payload.conf_threshold { try add("conf_threshold", String(conf)) }
+            if let iou = payload.iou_threshold { try add("iou_threshold", String(iou)) }
+            if let agnostic = payload.class_agnostic { try add("class_agnostic", String(agnostic)) }
+            if let compute = payload.compute_units { try add("compute_units", compute) }
+            if let fallback = payload.fallback_cpu { try add("fallback_cpu", String(fallback)) }
             if let id = payload.job_id { try add("job_id", id) }
         case "multipart/form-data":
             let parts = try multipart(request.body, contentType: imageType)
@@ -44,7 +56,7 @@ struct PipelineInput: Sendable {
             }
             image = file.data; imageType = file.contentType ?? "application/octet-stream"
             for (name, part) in parts where name != "image" && name != "file" {
-                guard ["models", "steps", "thumb_max_size", "thumb_quality", "job_id"].contains(name), part.data.count <= 1024,
+                guard ["models", "steps", "thumb_max_size", "thumb_quality", "job_id", "model_role", "conf_threshold", "iou_threshold", "class_agnostic", "compute_units", "fallback_cpu"].contains(name), part.data.count <= 1024,
                       let value = String(data: part.data, encoding: .utf8) else { throw invalid("Campo multipart inválido.") }
                 if name == "steps" || name == "models", value.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[") {
                     guard let tokens = try? JSONDecoder().decode([String].self, from: part.data) else { throw invalid("Lista multipart inválida.") }
@@ -58,7 +70,33 @@ struct PipelineInput: Sendable {
         }
         guard !image.isEmpty else { throw InferenceError(code: "empty_image", message: "Envie uma imagem no corpo.", status: 400) }
         guard image.count <= HTTPRequestParser.maximumBodyBytes else { throw InferenceError(code: "body_too_large", message: "Limite de imagem: 12 MiB.", status: 413) }
+        if let role = fields["model_role"] {
+            guard YOLOMetadata.roles.contains(role), fields["models"] == nil else { throw invalid("model_role requer um role YOLO e não pode coexistir com models.") }
+            fields["models"] = role
+        }
         var selection = try PipelineSelection.parse(models: fields["models"], steps: fields["steps"])
+        if let value = fields["conf_threshold"] {
+            guard let number = Double(value) else { throw invalid("conf_threshold deve ser numérico.") }
+            selection.detectionOptions.confidence = number
+        }
+        if let value = fields["iou_threshold"] {
+            guard let number = Double(value) else { throw invalid("iou_threshold deve ser numérico.") }
+            selection.detectionOptions.iou = number
+        }
+        if let value = fields["compute_units"] {
+            guard let compute = DetectionOptions.Compute(rawValue: value) else { throw invalid("compute_units: cpu_only, cpu_gpu, cpu_ne ou all.") }
+            selection.detectionOptions.compute = compute
+        }
+        for key in ["class_agnostic", "fallback_cpu"] {
+            if let value = fields[key] {
+                guard let boolean = Bool(value) else { throw invalid("\(key) deve ser true/false.") }
+                if key == "class_agnostic" { selection.detectionOptions.classAgnostic = boolean }
+                else { selection.detectionOptions.fallbackCPU = boolean }
+            }
+        }
+        try selection.detectionOptions.validate()
+        if ["conf_threshold", "iou_threshold", "compute_units", "class_agnostic", "fallback_cpu"].contains(where: { fields[$0] != nil }),
+           !selection.models.contains(where: YOLOMetadata.roles.contains) { throw invalid("Parâmetros YOLO requerem modelo YOLO.") }
         var options = ThumbnailOptions()
         if let value = fields["thumb_max_size"] {
             guard let size = Int(value) else { throw invalid("thumb_max_size deve ser inteiro.") }
@@ -94,7 +132,7 @@ struct PipelineInput: Sendable {
         guard data.starts(with: opening) else { throw invalid("Multipart inválido.") }
         var cursor = opening.count
         var parts: [String: Part] = [:]
-        while parts.count < 8 {
+        while parts.count < 16 {
             guard let head = data.range(of: Data("\r\n\r\n".utf8), in: cursor..<data.count),
                   head.lowerBound - cursor <= 4096,
                   let text = String(data: data[cursor..<head.lowerBound], encoding: .utf8) else { throw invalid("Parte multipart incompleta.") }
@@ -132,7 +170,7 @@ struct PipelineInput: Sendable {
             guard data[cursor...].starts(with: Data("\r\n".utf8)) else { throw invalid("Separador multipart inválido.") }
             cursor += 2
         }
-        throw invalid("Multipart excede oito campos.")
+        throw invalid("Multipart excede dezesseis campos.")
     }
 
     private static func invalid(_ message: String) -> InferenceError { InferenceError(code: "invalid_payload", message: message, status: 400) }
