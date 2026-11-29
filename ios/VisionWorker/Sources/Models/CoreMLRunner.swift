@@ -250,6 +250,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     try check(cancellation, generation: generation)
                 }
             }
+            try check(cancellation, generation: generation) // before returning data to response assembly
         } catch {
             finishStage()
             let cause: any Error
@@ -257,7 +258,6 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
             else { cause = InferenceError(code: "coreml_failed", message: "Falha ao compilar, carregar ou executar o modelo Core ML.") }
             throw InferenceExecutionFailure(cause: cause, executedModels: result.executedModels, summary: result.summary)
         }
-        try check(cancellation, generation: generation) // before returning data to response assembly
         return result
     }
     private func load(_ descriptor: ModelManifest, compute: DetectionOptions.Compute,
@@ -267,7 +267,9 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
         let base = directory.appending(path: descriptor.role, directoryHint: .isDirectory)
         let compiled = base.appending(path: "model.mlmodelc", directoryHint: .isDirectory)
         let package = base.appending(path: "model.mlpackage", directoryHint: .isDirectory)
-        let url = FileManager.default.fileExists(atPath: compiled.path) ? compiled : try MLModel.compileModel(at: package)
+        let url: URL
+        if FileManager.default.fileExists(atPath: compiled.path) { url = compiled }
+        else { url = try MLModel.compileModel(at: package) }
         if url != compiled { compiledArtifact = url }
         let configuration = MLModelConfiguration()
         configuration.computeUnits = compute.units
