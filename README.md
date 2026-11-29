@@ -4,7 +4,8 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão **0.3.3 (15)** usa libjxl estático via Rust para miniaturas JXL
+A versão **0.3.4 (16)** acrescenta identificação de jobs e cancelamento
+cooperativo via HTTP. Usa libjxl estático via Rust para miniaturas JXL
 **VarDCT lossy**, com `effort=3` e qualidade perceptual configurável, mesmo sem
 escrita JXL no ImageIO. O
 pipeline mantém inferência Core ML sob demanda para SigLIP, DINO, CCIP e Danbooru;
@@ -253,7 +254,7 @@ a resolução solicitadas. Bitmaps existem somente durante o pedido.
 `thumbnail` após um teste real de encoding, assinatura e decode de um JXL 8×8
 no próprio dispositivo/runtime. A existência da [UTI public.jpeg-xl](https://developer.apple.com/documentation/uniformtypeidentifiers/uttypejpegxl)
 não garante escrita; [ImageIO informa seus destinos disponíveis](https://developer.apple.com/documentation/imageio/cgimagedestinationcopytypeidentifiers%28%29).
-Em 0.3.3 (15), a capability verifica o encoder Rust/libjxl com o mesmo caminho
+A capability verifica o encoder Rust/libjxl com o mesmo caminho
 lossy usado nos pedidos. Ele é o encoder principal, inclusive se ImageIO oferecer
 escrita: isso mantém VarDCT/effort/distance consistentes entre dispositivos.
 O caminho nativo permanece opt-in interno para diagnóstico e ainda faz fallback
