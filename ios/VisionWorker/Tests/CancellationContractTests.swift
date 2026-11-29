@@ -6,16 +6,17 @@ import XCTest
 private actor CancelContractPipeline: ImagePipeline {
     private(set) var started: [UInt8] = []
     private var gate: CheckedContinuation<Void, Never>?
+    private var released = false
     func execute(imageData: Data, waitMS: UInt32?) async throws -> PipelineOutput {
         let value = imageData[0]
         started.append(value)
-        if value == 1 { await withCheckedContinuation { gate = $0 } }
+        if value == 1 && !released { await withCheckedContinuation { gate = $0 } }
         try Task.checkCancellation()
         if value == 9 { throw PipelineError.invalidImage }
         return PipelineOutput(image: ImageMetadata(width: 1, height: 1, format: "test", frameCount: 1),
             metadataMS: 0, wasm: WasmStepResult(engine: "test", status: "native", modules: [], analysis: nil))
     }
-    func release() { gate?.resume(); gate = nil }
+    func release() { released = true; gate?.resume(); gate = nil }
 }
 
 @MainActor
@@ -36,12 +37,15 @@ final class CancellationContractTests: XCTestCase {
             path: delete ? "/jobs/\(id)" : "/jobs/\(id)/cancel", headers: [:], body: Data()), worker: worker)
     }
     private func waitUntil(_ condition: () async -> Bool) async throws {
-        for _ in 0..<400 {
+        // Readiness is not the behavior under test. Cold simulator startup can
+        // occupy the executor for several seconds; cancellation assertions below
+        // remain deterministic and never rely on encode speed.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while true {
             if await condition() { return }
+            if ContinuousClock.now >= deadline { throw ReadinessError.jobStateTimeout }
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTFail("Timeout waiting for job state")
-        throw CancellationError()
     }
 
     func testQueuedCancellationImmediatelyFreesCapacityAndRunningCancellationDrainsBeforeNext() async throws {
@@ -136,3 +140,5 @@ final class CancellationContractTests: XCTestCase {
         XCTAssertEqual(cancelled.status, 409)
     }
 }
+
+private enum ReadinessError: Error { case jobStateTimeout }
