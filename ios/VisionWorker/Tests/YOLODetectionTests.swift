@@ -23,25 +23,25 @@ final class YOLODetectionTests: XCTestCase {
     }
 
     func testDecodeClassAwareNMSConfidenceAndLetterboxCoordinates() throws {
-        let result = try decode([[320, 320, 160, 80, .9, .1], [320, 320, 160, 80, .8, .1],
-                                 [320, 320, 160, 80, .1, .7], [200, 200, 10, 10, .2, .1]])
+        let result = try decode([[320, 320, 160, 80, 0.9, 0.1], [320, 320, 160, 80, 0.8, 0.1],
+                                 [320, 320, 160, 80, 0.1, 0.7], [200, 200, 10, 10, 0.2, 0.1]])
         XCTAssertEqual(result.count, 2)
         XCTAssertEqual(result.map(\.label), ["car", "bus"])
         XCTAssertEqual(result.map(\.classID), [0, 1])
-        XCTAssertEqual(result[0].confidence, .9, accuracy: 0.00001)
+        XCTAssertEqual(result[0].confidence, 0.9, accuracy: 0.00001)
         XCTAssertEqual(result[0].bboxPx, DetectionBox(x: 480, y: 280, width: 320, height: 160))
-        XCTAssertEqual(result[0].bboxNorm.x, .375, accuracy: 0.00001)
+        XCTAssertEqual(result[0].bboxNorm.x, 0.375, accuracy: 0.00001)
         XCTAssertEqual(result[0].bboxNorm.y, 280 / 720, accuracy: 0.00001)
-        XCTAssertEqual(result[0].bboxNorm.width, .25, accuracy: 0.00001)
+        XCTAssertEqual(result[0].bboxNorm.width, 0.25, accuracy: 0.00001)
     }
     func testClassAgnosticNMSAndThresholdsAreConfigurable() throws {
-        let columns: [[Float]] = [[320, 320, 100, 100, .9, .1], [320, 320, 100, 100, .1, .8]]
+        let columns: [[Float]] = [[320, 320, 100, 100, 0.9, 0.1], [320, 320, 100, 100, 0.1, 0.8]]
         XCTAssertEqual(try decode(columns, options: DetectionOptions(classAgnostic: true)).count, 1)
-        XCTAssertEqual(try decode(columns, options: DetectionOptions(confidence: .95)).count, 0)
+        XCTAssertEqual(try decode(columns, options: DetectionOptions(confidence: 0.95)).count, 0)
         XCTAssertEqual(try decode(columns, options: DetectionOptions(iou: 1, classAgnostic: true)).count, 2)
     }
     func testClipPaddingAndStableScoreOrder() throws {
-        let columns: [[Float]] = [[10, 150, 40, 40, .8, 0], [400, 400, 20, 20, .8, 0], [10, 10, 5, 5, .7, 0]]
+        let columns: [[Float]] = [[10, 150, 40, 40, 0.8, 0], [400, 400, 20, 20, 0.8, 0], [10, 10, 5, 5, 0.7, 0]]
         let result = try decode(columns)
         XCTAssertEqual(result.count, 2) // padding-only box is removed
         XCTAssertEqual(result[0].bboxPx.x, 0)
@@ -54,7 +54,7 @@ final class YOLODetectionTests: XCTestCase {
         for value in [Float.nan, Float.infinity, -1, 1.1] {
             XCTAssertThrowsError(try decode([[320, 320, 10, 10, value, 0]]))
         }
-        XCTAssertThrowsError(try decode([[320, 320, -1, 10, .9, 0]]))
+        XCTAssertThrowsError(try decode([[320, 320, -1, 10, 0.9, 0]]))
         XCTAssertThrowsError(try DetectionOptions(confidence: .nan).validate())
         XCTAssertThrowsError(try DetectionOptions(iou: 1.1).validate())
     }
@@ -87,7 +87,7 @@ final class YOLODetectionTests: XCTestCase {
         pointer.initialize(repeating: 0, count: count)
         let array = try MLMultiArray(dataPointer: UnsafeMutableRawPointer(pointer), shape: [1, 6, 8400], dataType: .float32,
             strides: [NSNumber(value: count), 1, 6], deallocator: { $0.assumingMemoryBound(to: Float.self).deallocate() })
-        for (channel, value) in [Float(320), 320, 160, 80, .9, .1].enumerated() { pointer[channel] = value }
+        for (channel, value) in [Float(320), 320, 160, 80, 0.9, 0.1].enumerated() { pointer[channel] = value }
         let result = try YOLOPostprocessor.detections(array, labels: ["car", "bus"],
             geometry: LetterboxGeometry(width: 640, height: 640), options: DetectionOptions(), check: {})
         XCTAssertEqual(result.first?.label, "car")
@@ -105,7 +105,7 @@ final class YOLODetectionTests: XCTestCase {
         let raw = try PipelineInput.parse(HTTPRequest(method: "POST", path: "/pipelines/run", headers: ["content-type": "image/png", "x-job-id": id.uuidString],
             body: png, query: ["model_role": "vehicle_full", "steps": "yolo", "conf_threshold": "0.4", "iou_threshold": "0.3", "compute_units": "cpu_gpu"]))
         XCTAssertEqual(raw.jobID, id)
-        XCTAssertEqual(raw.selection.detectionOptions.confidence, .4)
+        XCTAssertEqual(raw.selection.detectionOptions.confidence, 0.4)
         XCTAssertEqual(raw.selection.modelSelection.detectionOptions.compute, .cpuGPU)
         let payload = try JSONSerialization.data(withJSONObject: ["image_base64": png.base64EncodedString(), "model_role": "plate_full3",
             "job_id": id.uuidString, "conf_threshold": 0.3, "class_agnostic": true, "fallback_cpu": false])
@@ -122,13 +122,13 @@ final class YOLODetectionTests: XCTestCase {
         let form = try PipelineInput.parse(HTTPRequest(method: "POST", path: "/pipelines/run", headers: ["content-type": "multipart/form-data; boundary=yolo"], body: multipart))
         XCTAssertEqual(form.jobID, id)
         XCTAssertEqual(form.selection.models, ["plate_full3"])
-        XCTAssertEqual(form.selection.detectionOptions.iou, .4)
+        XCTAssertEqual(form.selection.detectionOptions.iou, 0.4)
     }
     func testInvalidDetectionParametersAreRejectedBeforeAdmission() async throws {
         let runner = CoreMLRunner(directory: try fixtures(), resources: resources), worker = worker(runner)
         await worker.setAccepting(true)
         for fields in [["models": "plate_full3", "conf_threshold": "nan"], ["models": "plate_full3", "iou_threshold": "2"],
-                       ["models": "plate_full3", "compute_units": "bogus"], ["models": "siglip", "conf_threshold": ".3"]] {
+                       ["models": "plate_full3", "compute_units": "bogus"], ["models": "siglip", "conf_threshold": "0.3"]] {
             let response = await PipelineRouter.route(HTTPRequest(method: "POST", path: "/pipelines/run", headers: ["content-type": "image/png"], body: png, query: fields), worker: worker)
             XCTAssertEqual(response.status, 400)
         }

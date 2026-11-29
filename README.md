@@ -1076,3 +1076,24 @@ sair; cancelamento não força interrupção de uma prediction síncrona nem lib
 capacidade da FIFO antes da saída. A memória disponível e o footprint do processo
 são reavaliados entre etapas, com teto de planejamento de 4,5 GB; iOS pode impor
 um limite inferior. Estimativas isolam role, backend e opções de detecção.
+
+### Cache do codec no CI iOS
+
+O workflow `build-ios-ipa.yml` mantém um cache separado do Swift/DerivedData para
+`VisionWorkerJXL.xcframework`, biblioteca estática do host e testes Rust do codec.
+A chave exata inclui fontes/headers, Cargo.toml/lock (versões e flags), scripts de
+build/validação, arquitetura, Rust, CMake, versão/build dos SDKs e Xcode/Clang.
+Alterar qualquer insumo invalida o cache; para forçar uma reconstrução, incremente
+`jxl-artifacts-v1` no workflow ou remova a entrada correspondente em Actions.
+Não há restore por prefixo para binários de outra toolchain.
+
+Em cache hit, `build-jxl.sh ... --verify-only` confere SHA-256 de todos os
+arquivos e os slices device arm64/simulator arm64+x86_64, repete os testes Rust e
+recompila/executa o teste C ABI contra a biblioteca restaurada. Os XCTests JXL
+continuam exercitando o slice do simulador, e o Release liga o slice do iPhone.
+O cache não inclui scratch de Cargo/CMake; um hit não chama Cargo/CMake nem
+remove/recria o framework. Cache miss mantém o build completo e salva somente
+após os testes do codec passarem. O resumo do job registra `cache_hit` e segundos
+de build/verificação; compare também a duração de restore/save ao medir o ganho.
+Caches de feature branches têm escopo próprio; o primeiro build na main pode
+precisar criá-lo novamente, conforme as [regras do GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
