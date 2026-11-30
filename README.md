@@ -4,7 +4,8 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão **0.3.4 (16)** acrescenta identificação de jobs e cancelamento
+A versão **0.4.0 (17)** acrescenta detecção opcional YOLO11 no cache Core ML
+de um slot e cache do codec no CI. Mantém identificação de jobs e cancelamento
 cooperativo via HTTP. Usa libjxl estático via Rust para miniaturas JXL
 **VarDCT lossy**, com `effort=3` e qualidade perceptual configurável, mesmo sem
 escrita JXL no ImageIO. O
@@ -1097,3 +1098,11 @@ após os testes do codec passarem. O resumo do job registra `cache_hit` e segund
 de build/verificação; compare também a duração de restore/save ao medir o ganho.
 Caches de feature branches têm escopo próprio; o primeiro build na main pode
 precisar criá-lo novamente, conforme as [regras do GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
+
+
+Medição em `macos-15`: o [baseline anterior](https://github.com/barrosnasc/ios-vision-worker/actions/runs/46207220650)
+levou 8 min 50 s na etapa do codec. A [construção fria com o cache novo](https://github.com/barrosnasc/ios-vision-worker/actions/runs/46326277322)
+levou 9 min 34 s; o [run com restore](https://github.com/barrosnasc/ios-vision-worker/actions/runs/46328206905)
+levou 8 s identificando a toolchain, 4 s restaurando e 2 s verificando/testando
+(total de 14 s para esse caminho). Ambos os runs novos passaram os 100 XCTests e
+Release. O ganho é de cache quente; mudanças nos insumos continuam exigindo build.

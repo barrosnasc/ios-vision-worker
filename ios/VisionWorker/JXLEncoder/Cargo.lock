@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "visionworker-jxl"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "cc",
  "jpegxl-src",
