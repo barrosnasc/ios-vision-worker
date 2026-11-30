@@ -6,11 +6,16 @@ struct PipelineSelection: Codable, Equatable, Sendable {
     let models: [String]
     let steps: [String]
     var thumbnailOptions = ThumbnailOptions()
+    var detectionOptions = DetectionOptions()
     var includesThumbnail: Bool { steps.contains("thumbnail") }
-    var modelSelection: Self { Self(models: models, steps: steps.filter { $0 != "thumbnail" }) }
+    var modelSelection: Self { Self(models: models, steps: steps.filter { $0 != "thumbnail" }, detectionOptions: detectionOptions) }
     static let metadata = PipelineSelection(models: [], steps: [])
     var isEmpty: Bool { steps.isEmpty }
-    var profile: String { steps.sorted().joined(separator: "+") }
+    var profile: String {
+        let base = steps.sorted().joined(separator: "+")
+        guard models.contains(where: YOLOMetadata.roles.contains) else { return base }
+        return base + ":\(detectionOptions.compute.rawValue):\(detectionOptions.confidence):\(detectionOptions.iou):\(detectionOptions.classAgnostic):\(detectionOptions.fallbackCPU)"
+    }
 
     static func parse(models: String?, steps: String?) throws -> Self {
         func tokens(_ value: String?) -> [String] {
@@ -19,6 +24,8 @@ struct PipelineSelection: Codable, Equatable, Sendable {
         func expand(_ token: String) throws -> [String] {
             switch token {
             case "siglip", "dino", "ccip", "rating", "thumbnail": return [token]
+            case "yolo11n", "vehicle_full", "plate_full3": return [token]
+            case "yolo", "yolo11": return ["yolo11n"]
             case "tags", "tagging": return ["tags"]
             case "tagger", "danbooru": return ["tags", "rating"]
             default: throw InferenceError(code: "unsupported_step", message: "Step não suportado: \(token).", status: 400)
@@ -26,18 +33,25 @@ struct PipelineSelection: Codable, Equatable, Sendable {
         }
         let modelTokens = tokens(models), stepTokens = tokens(steps)
         let allowed = try modelTokens.flatMap(expand)
-        let requested = try stepTokens.flatMap(expand)
+        let detectors = allowed.filter { YOLOMetadata.roles.contains($0) }
+        let requested = try stepTokens.flatMap { token in
+            if ["yolo", "yolo11"].contains(token), detectors.count == 1 { return detectors }
+            return try expand(token)
+        }
         let selected = stepTokens.isEmpty ? allowed : requested
         func role(_ step: String) -> String { ["tags", "rating"].contains(step) ? "danbooru" : step }
         if !modelTokens.isEmpty && requested.contains(where: { $0 != "thumbnail" && !allowed.map(role).contains(role($0)) }) {
             throw InferenceError(code: "inconsistent_selection", message: "steps requer um modelo ausente em models.", status: 400)
         }
-        let ordered = ["siglip", "dino", "ccip", "tags", "rating", "thumbnail"].filter { selected.contains($0) }
+        let ordered = ["siglip", "dino", "ccip", "tags", "rating", "yolo11n", "vehicle_full", "plate_full3", "thumbnail"].filter { selected.contains($0) }
         if (models != nil || steps != nil) && ordered.isEmpty {
             throw InferenceError(code: "empty_selection", message: "Informe ao menos um modelo/step.", status: 400)
         }
         var roles: [String] = []
         for step in ordered where step != "thumbnail" && !roles.contains(role(step)) { roles.append(role(step)) }
+        guard roles.filter({ YOLOMetadata.roles.contains($0) }).count <= 1 else {
+            throw InferenceError(code: "inconsistent_selection", message: "Selecione um único role YOLO por job.", status: 400)
+        }
         return Self(models: roles, steps: ordered)
     }
 }
@@ -77,6 +91,12 @@ struct InferenceResult: Sendable {
     var loadMS: Double = 0
     var inferMS: Double = 0
     var cacheEvents: [SlotAccess] = []
+    var detections: [ObjectDetection]? = nil
+    var modelRole: String? = nil
+    var coremlVerified: Bool? = nil
+    var modelStatus: String? = nil
+    var detectionGeometry: LetterboxGeometry? = nil
+    var postprocessMS: Double = 0
     var summary: InferenceSummary {
         InferenceSummary(decodeMS: decodeMS, loadMS: loadMS, inferMS: inferMS, cacheEvents: cacheEvents)
     }
@@ -93,6 +113,8 @@ struct ModelManifest: Codable, Sendable {
     let labels: [Label]?
     // Generated only after real ONNX Runtime / Core ML predictions pass parity.
     let parityCosine: Double?
+
+    var detection: YOLOMetadata? = nil
 
     static let identifiers = ["siglip": "siglip-base-patch16-224", "dino": "dinov2-base", "ccip": "ccip-caformer_b36-24", "danbooru": "wd14-danbooru"]
     func validate(role expected: String) throws {

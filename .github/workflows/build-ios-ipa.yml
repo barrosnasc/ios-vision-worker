@@ -75,8 +75,63 @@ jobs:
           if ! command -v cmake >/dev/null; then brew install cmake; fi
           cmake --version
 
-      - name: Build and test static Rust JXL encoder for iPhone and simulator
-        run: scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl"
+      - name: Identify codec toolchain and SDKs
+        id: jxl-toolchain
+        run: |
+          set -euo pipefail
+          {
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            xcrun --sdk iphoneos --show-sdk-build-version
+            xcrun --sdk iphonesimulator --show-sdk-version
+            xcrun --sdk iphonesimulator --show-sdk-build-version
+            xcrun clang --version
+            rustc -vV
+            cmake --version
+            sw_vers -productVersion
+            uname -m
+            # Include any explicit compiler/profile overrides without hashing
+            # unrelated app/release changes into the codec cache key.
+            env | LC_ALL=C sort | grep -E '^(CC|CXX|AR|RANLIB|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_TARGET|CARGO_PROFILE_[A-Z_]+|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|CMAKE_ARGS|CMAKE_GENERATOR|SDKROOT|MACOSX_DEPLOYMENT_TARGET|IPHONEOS_DEPLOYMENT_TARGET)=' || true
+          } > build/jxl-toolchain.txt
+          echo "digest=$(shasum -a 256 build/jxl-toolchain.txt | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      # Exact keys only: never restore a codec built with other flags/SDKs.
+      # Bump jxl-artifacts-v1 to force invalidation without changing sources.
+      - name: Restore tested JXL XCFramework and host checks
+        id: jxl-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/jxl/VisionWorkerJXL.xcframework
+            build/jxl/host
+            build/jxl/jxl-rust-tests
+            build/jxl/artifact-sha256.json
+          key: jxl-artifacts-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.jxl-toolchain.outputs.digest }}-${{ hashFiles('scripts/build-jxl.sh', 'scripts/jxl-cache.py', 'scripts/jxl-ios.cmake', 'scripts/test-jxl-ffi.c', 'ios/VisionWorker/JXLEncoder/**') }}
+
+      - name: Build or verify static Rust JXL encoder for iPhone and simulator
+        run: |
+          set -euo pipefail
+          START=$SECONDS
+          if [[ "${{ steps.jxl-cache.outputs.cache-hit }}" == true ]]; then
+            scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl" --verify-only
+          else
+            scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl"
+          fi
+          echo "JXL cache_hit=${{ steps.jxl-cache.outputs.cache-hit }} build_or_verify_seconds=$((SECONDS - START))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Save immediately after Rust/C ABI tests, even if a later Swift check
+      # fails. Every restore rechecks hashes, slices and both host test suites.
+      - name: Save tested JXL artifacts
+        if: steps.jxl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/jxl/VisionWorkerJXL.xcframework
+            build/jxl/host
+            build/jxl/jxl-rust-tests
+            build/jxl/artifact-sha256.json
+          key: ${{ steps.jxl-cache.outputs.cache-primary-key }}
 
       - name: Set up Python for measured Core ML test fixtures
         uses: actions/setup-python@v5
@@ -88,6 +143,7 @@ jobs:
           python -m pip install coremltools==8.3.0 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.1.0
           python tools/test_coreml_tools.py
           python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
+          python tools/generate_yolo_test_fixture.py ios/VisionWorker/Tests/Fixtures
 
       - name: Generate Xcode project
         run: xcodegen generate --spec ios/VisionWorker/project.yml
@@ -112,7 +168,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            test
+            test | tee build/xctest.log
+          python3 -c 'import re,sys; counts=[int(n) for n in re.findall(r"Executed (\d+) tests, with 0 failures", open(sys.argv[1]).read())]; assert counts and max(counts) >= 100, counts; print(f"XCTest gate: {max(counts)} tests, zero failures")' build/xctest.log
 
       - name: Build Release for iPhone without signing
         run: |

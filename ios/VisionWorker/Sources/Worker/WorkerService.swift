@@ -24,10 +24,12 @@ struct WorkerSnapshot: Codable, Sendable {
     var supportedSteps: [String] = []
     var thumbnailsGenerated: Int = 0
     var supportsCancel: Bool = true
+    var yoloModels: [YOLOModelStatus] = []
 
     // O contrato HTTP exige active_model e estimated_ms mesmo quando nulos.
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(yoloModels, forKey: .yoloModels)
         try container.encode(supportedSteps, forKey: .supportedSteps)
         try container.encode(supportsCancel, forKey: .supportsCancel)
         try container.encode(thumbnailsGenerated, forKey: .thumbnailsGenerated)
@@ -63,6 +65,7 @@ struct JobMetrics: Codable, Sendable {
     let executionMS: Double
     let totalMS: Double
     var thumbnailMS: Double = 0
+    var postprocessMS: Double = 0
 }
 
 struct JobRequestSummary: Codable, Sendable {
@@ -77,9 +80,11 @@ struct JobRequestSummary: Codable, Sendable {
     var steps: [String] = []
     var thumbMaxSize: Int? = nil
     var thumbQuality: Double? = nil
+    var detectionOptions: DetectionOptions? = nil
 
     enum CodingKeys: String, CodingKey {
         case contentType = "content_type", inputBytes = "input_bytes", mode, models, steps
+        case detectionOptions = "detection_options"
         case thumbMaxSize = "thumb_max_size", thumbQuality = "thumb_quality"
         case waitMS = "wait_ms", maxBudgetMS = "max_budget_ms", analysisModule = "analysis_module"
     }
@@ -99,6 +104,12 @@ struct JobResponse: Codable, Sendable {
     var executedModels: [String] = []
     var thumbnail: ThumbnailResult? = nil
     var timings: [String: Double] = [:]
+    var detections: [ObjectDetection]? = nil
+    var modelRole: String? = nil
+    var coremlVerified: Bool? = nil
+    var modelStatus: String? = nil
+    var letterbox: LetterboxGeometry? = nil
+    var cacheEvents: [SlotAccess] = []
 }
 
 struct WorkerRejection: Error, Sendable {
@@ -260,6 +271,7 @@ actor WorkerService {
     func snapshot() async -> WorkerSnapshot {
         // Não fazer await entre a amostragem e a leitura dos campos mutáveis.
         let supportedSteps = await pipeline.supportedSteps()
+        let catalog = await cache.modelCatalog()
         var observation = await cache.observation
         let sample = refreshState()
         if machine.state == .conserving { Task { await cache.releaseActiveModel() } }
@@ -274,7 +286,7 @@ actor WorkerService {
             confidence: lastEstimate?.confidence, jobs: jobs, recentAccesses: recentAccesses,
             avgMS: telemetry.avgMS, latencySamples: telemetry.latencySamples, usageSeries: telemetry.points,
             modelObservation: observation, cancelledJobs: cancelledJobs, rejectedJobs: rejectedJobs,
-            estimateProfile: lastEstimateProfile, supportedSteps: supportedSteps, thumbnailsGenerated: thumbnailsGenerated
+            estimateProfile: lastEstimateProfile, supportedSteps: supportedSteps, thumbnailsGenerated: thumbnailsGenerated, yoloModels: catalog
         )
     }
 
@@ -428,7 +440,8 @@ actor WorkerService {
                         contentType: String(contentType.prefix(128)), inputBytes: imageData.count,
                         mode: selection.isEmpty ? "metadata" : (selection.models.isEmpty ? "stateless" : "coreml"), waitMS: waitMS, maxBudgetMS: maxBudgetMS, analysisModule: "analyze.wasm", models: selection.models, steps: selection.steps,
                         thumbMaxSize: selection.includesThumbnail ? selection.thumbnailOptions.maxSize : nil,
-                        thumbQuality: selection.includesThumbnail ? selection.thumbnailOptions.quality : nil
+                        thumbQuality: selection.includesThumbnail ? selection.thumbnailOptions.quality : nil,
+                        detectionOptions: selection.models.contains(where: YOLOMetadata.roles.contains) ? selection.detectionOptions : nil
                     ), key: key, budget: maxBudgetMS, data: imageData,
                     submittedAt: DispatchTime.now().uptimeNanoseconds, continuation: continuation
                 ))
@@ -514,14 +527,18 @@ actor WorkerService {
                         queueWaitMS: Self.milliseconds(start - job.submittedAt),
                         metadataMS: output.metadataMS, decodeMS: times.decodeMS,
                         loadMS: times.loadMS, inferMS: times.inferMS, executionMS: executionMS,
-                        totalMS: totalMS, thumbnailMS: output.thumbnailMS
+                        totalMS: totalMS, thumbnailMS: output.thumbnailMS, postprocessMS: output.inference?.postprocessMS ?? 0
                     ),
                     estimatedMS: estimate.estimatedMS + Double(job.waitMS ?? 0),
                     confidence: job.waitMS == nil ? estimate.confidence : "heuristic", wasm: output.wasm, request: job.request,
                     embeddings: output.inference?.embeddings ?? [:], tags: output.inference?.tags,
                     ratings: output.inference?.ratings, executedModels: output.inference?.executedModels ?? [],
                     thumbnail: output.thumbnail, timings: ["thumbnail_ms": output.thumbnailMS, "decode_ms": times.decodeMS,
-                        "load_ms": times.loadMS, "infer_ms": times.inferMS]
+                        "load_ms": times.loadMS, "infer_ms": times.inferMS, "inference_ms": times.inferMS,
+                        "postprocess_ms": output.inference?.postprocessMS ?? 0, "total_ms": totalMS],
+                    detections: output.inference?.detections, modelRole: output.inference?.modelRole,
+                    coremlVerified: output.inference?.coremlVerified, modelStatus: output.inference?.modelStatus,
+                    letterbox: output.inference?.detectionGeometry, cacheEvents: output.inference?.cacheEvents ?? []
                 )), trace: accessTrace(job, state: .completed, result: output.wasm.status,
                                       image: output.image, wasm: output.wasm, durationMS: totalMS,
                                       executedModels: output.inference?.executedModels ?? [], summary: output.inference?.summary ?? InferenceSummary(),

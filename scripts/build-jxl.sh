@@ -4,6 +4,19 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-"$root/build/jxl"}
 manifest="$root/ios/VisionWorker/JXLEncoder/Cargo.toml"
+mode=${2:-build}
+mkdir -p "$out"
+if [[ "$mode" == --verify-only ]]; then
+  [[ $(uname -s) == Darwin ]]
+  python3 "$root/scripts/jxl-cache.py" verify "$out"
+  "$out/jxl-rust-tests"
+  cc -std=c11 -Wall -Wextra -Werror -I "$root/ios/VisionWorker/JXLEncoder/include" \
+    "$root/scripts/test-jxl-ffi.c" "$out/host/libvisionworker_jxl.a" \
+    -lc++ -liconv -lresolv -o "$out/jxl-ffi-test"
+  "$out/jxl-ffi-test"
+  exit 0
+fi
+[[ "$mode" == build ]]
 export CARGO_TARGET_DIR="$out/target"
 cargo test --release --locked --manifest-path "$manifest"
 cargo build --locked --release --manifest-path "$manifest"
@@ -38,3 +51,19 @@ xcodebuild -create-xcframework \
   -library "$out/simulator/libvisionworker_jxl.a" \
   -headers "$root/ios/VisionWorker/JXLEncoder/include" \
   -output "$out/VisionWorkerJXL.xcframework"
+
+# Cache only reusable, tested artifacts. Keep all compiler/CMake scratch out of
+# the Actions cache; an exact hit rechecks checksums and reruns both host suites.
+mkdir -p "$out/host"
+cp "$out/target/release/libvisionworker_jxl.a" "$out/host/"
+cargo test --release --locked --no-run --message-format=json --manifest-path "$manifest" > "$out/test-artifacts.json"
+python3 - "$out" <<'PYTHON'
+import json, pathlib, shutil, sys
+root = pathlib.Path(sys.argv[1])
+artifacts = [json.loads(line) for line in (root / "test-artifacts.json").read_text().splitlines() if line.startswith("{")]
+executable = next(item["executable"] for item in artifacts if item.get("reason") == "compiler-artifact"
+                  and item.get("target", {}).get("name") == "visionworker_jxl"
+                  and item.get("profile", {}).get("test") and item.get("executable"))
+shutil.copy2(executable, root / "jxl-rust-tests")
+PYTHON
+python3 "$root/scripts/jxl-cache.py" write "$out"

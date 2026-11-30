@@ -1,7 +1,7 @@
 import Foundation
 
 enum ExecutionPhase: String, Codable, Sendable {
-    case idle, metadata, analysis, validating, loading, preparing, inferring, thumbnail
+    case idle, metadata, analysis, validating, loading, preparing, inferring, postprocessing, thumbnail
     var title: String {
         switch self {
         case .idle: "Ocioso"
@@ -11,6 +11,7 @@ enum ExecutionPhase: String, Codable, Sendable {
         case .loading: "Carregando"
         case .preparing: "Preparando imagem"
         case .inferring: "Inferindo"
+        case .postprocessing: "Filtrando detecções"
         case .thumbnail: "Gerando JXL"
         }
     }
@@ -20,6 +21,8 @@ struct SlotAccess: Codable, Sendable, Equatable {
     enum Disposition: String, Codable, Sendable { case loaded, reused, switched }
     let model: String
     let disposition: Disposition
+    var computeUnits: String? = nil
+    var fallbackCPU: Bool = false
 }
 
 struct ModelObservation: Codable, Sendable {
@@ -27,7 +30,11 @@ struct ModelObservation: Codable, Sendable {
     var phase: ExecutionPhase = .idle
     var requestedModel: String? = nil
     var lastSlotAccess: SlotAccess? = nil
+    var coremlVerified: Bool? = nil
+    var modelStatus: String? = nil
+    var computeUnits: String? = nil
     enum CodingKeys: String, CodingKey {
+        case coremlVerified = "coreml_verified", modelStatus = "model_status", computeUnits = "compute_units"
         case activeModel = "active_model", phase, requestedModel = "requested_model", lastSlotAccess = "last_slot_access"
     }
 }
@@ -46,9 +53,11 @@ protocol ModelCache: Sendable {
     var observation: ModelObservation { get async }
     func reportActivity(_ phase: ExecutionPhase, model: String?)
     func releaseActiveModel() async
+    func modelCatalog() async -> [YOLOModelStatus]
 }
 
 extension ModelCache {
+    func modelCatalog() async -> [YOLOModelStatus] { [] }
     var observation: ModelObservation { get async { ModelObservation(activeModel: await activeModel) } }
     func reportActivity(_ phase: ExecutionPhase, model: String? = nil) {}
 }
