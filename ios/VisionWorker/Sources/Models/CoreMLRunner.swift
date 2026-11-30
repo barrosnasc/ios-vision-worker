@@ -147,7 +147,8 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     let desired: DetectionOptions.Compute = descriptor.detection == nil ? .all : selection.detectionOptions.compute
                     let changed = manifest?.role != role || slotRequestedCompute != desired ||
                         manifest?.detection?.status != descriptor.detection?.status || manifest?.detection?.classNames != descriptor.detection?.classNames ||
-                        manifest?.detection?.packageSHA256 != descriptor.detection?.packageSHA256
+                        manifest?.detection?.packageSHA256 != descriptor.detection?.packageSHA256 ||
+                        (descriptor.detection != nil && slotCompute.map { !selection.detectionOptions.acceptsCachedCompute($0) } == true)
                     if changed {
                         reportActivity(.loading, model: role)
                         do { try load(descriptor, compute: desired, requested: desired) }

@@ -13,6 +13,11 @@ struct DetectionOptions: Codable, Equatable, Sendable {
     var classAgnostic: Bool = false
     var compute: Compute = .cpuOnly
     var fallbackCPU: Bool = true
+    // A cached CPU-only fallback must not satisfy a later request that forbids
+    // fallback. These are allowed-unit configurations, not measured hardware use.
+    func acceptsCachedCompute(_ units: Compute) -> Bool {
+        units == compute || (fallbackCPU && units == .cpuOnly)
+    }
     func validate() throws {
         guard confidence.isFinite, iou.isFinite, (0...1).contains(confidence), (0...1).contains(iou) else {
             throw InferenceError(code: "invalid_detection_options", message: "conf_threshold/iou_threshold devem estar entre 0 e 1.", status: 400)
