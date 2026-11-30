@@ -136,6 +136,11 @@ final class YOLODetectionTests: XCTestCase {
         XCTAssertEqual(state.completedJobs, 0); XCTAssertEqual(state.failedJobs, 0)
     }
     func testSingleSlotSwitchesEmbeddingYOLOAndComputePolicy() async throws {
+        let strict = DetectionOptions(compute: .cpuGPU, fallbackCPU: false)
+        XCTAssertTrue(strict.acceptsCachedCompute(.cpuGPU))
+        XCTAssertFalse(strict.acceptsCachedCompute(.cpuOnly), "Do not reuse a CPU fallback when the next request forbids fallback")
+        XCTAssertTrue(DetectionOptions(compute: .cpuGPU).acceptsCachedCompute(.cpuOnly))
+        XCTAssertFalse(DetectionOptions(compute: .cpuGPU).acceptsCachedCompute(.cpuNE))
         let runner = CoreMLRunner(directory: try fixtures(), resources: resources)
         let pipeline = ImageIOPipeline(wasm: wasm(), inference: runner)
         for (index, role) in ["siglip", "yolo11n", "vehicle_full", "plate_full3", "siglip"].enumerated() {
