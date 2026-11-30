@@ -90,6 +90,9 @@ jobs:
             cmake --version
             sw_vers -productVersion
             uname -m
+            # Include any explicit compiler/profile overrides without hashing
+            # unrelated app/release changes into the codec cache key.
+            env | LC_ALL=C sort | grep -E '^(CC|CXX|AR|RANLIB|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_TARGET|CARGO_PROFILE_[A-Z_]+|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|CMAKE_ARGS|CMAKE_GENERATOR|SDKROOT|MACOSX_DEPLOYMENT_TARGET|IPHONEOS_DEPLOYMENT_TARGET)=' || true
           } > build/jxl-toolchain.txt
           echo "digest=$(shasum -a 256 build/jxl-toolchain.txt | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
