@@ -150,6 +150,9 @@ final class YOLODetectionTests: XCTestCase {
             XCTAssertEqual(inference.cacheEvents[0].disposition, index == 0 ? .loaded : .switched)
             let observation = await runner.observation
             XCTAssertEqual(observation.activeModel, role)
+            XCTAssertEqual(observation.slotMetrics.switches, index)
+            XCTAssertEqual(observation.slotMetrics.coldLoads, index + 1)
+            if YOLOMetadata.roles.contains(role) { XCTAssertEqual(inference.modelRole, role) }
             XCTAssertEqual(observation.coremlVerified, role == "siglip")
         }
         var selection = try PipelineSelection.parse(models: "plate_full3", steps: nil)

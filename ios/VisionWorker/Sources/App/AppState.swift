@@ -13,6 +13,16 @@ final class AppState: ObservableObject {
     @Published private(set) var uiPage: OLEDPage = .overview
     @Published private(set) var accessPage = 0
     @Published private(set) var hudDiagnostics = HUDDiagnostics()
+    @Published var previewEnabled: Bool {
+        didSet { preferences.set(previewEnabled, forKey: "previewImagesInRAM"); worker.previews.configure(enabled: previewEnabled) }
+    }
+    @Published var sleepSpeed: Double {
+        didSet { preferences.set(sleepSpeed, forKey: "sleepSpeed") }
+    }
+    var previews: PreviewBuffer { worker.previews }
+    private let preferences: UserDefaults
+    private var inactivity = InactivityTimer()
+    private var inactivityTask: Task<Void, Never>?
     private var accessCursor = AccessCursor()
     let port: UInt16
     let appVersion: String
@@ -35,7 +45,7 @@ final class AppState: ObservableObject {
 
     func cancelRunningJob() {
         guard let id = snapshot?.jobs.first(where: { $0.state == .running || $0.state == .cancelling })?.jobID else { return }
-        Task { _ = await worker.cancel(id: id) }
+        Task { _ = await worker.cancel(id: id); snapshot = await worker.snapshot(); refreshOLEDLayout() }
     }
     private var originalBrightness: CGFloat?
     private lazy var server = LocalHTTPServer(worker: worker) { [weak self] status in
@@ -43,10 +53,15 @@ final class AppState: ObservableObject {
     }
 
     init(
+        preferences: UserDefaults = .standard,
         readBrightness: @escaping @MainActor () -> CGFloat = { UIScreen.main.brightness },
         writeBrightness: @escaping @MainActor (CGFloat) -> Void = { UIScreen.main.brightness = $0 },
         setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
     ) {
+        self.preferences = preferences
+        previewEnabled = preferences.bool(forKey: "previewImagesInRAM")
+        let speed = preferences.double(forKey: "sleepSpeed")
+        sleepSpeed = speed.isFinite && (5...80).contains(speed) ? speed : 22
         self.readBrightness = readBrightness
         self.writeBrightness = writeBrightness
         self.setIdleTimerDisabled = setIdleTimerDisabled
@@ -55,16 +70,25 @@ final class AppState: ObservableObject {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
         appVersion = "\(version) (\(build))"
+        worker.previews.configure(enabled: previewEnabled)
     }
 
     func start() {
         sceneIsActive = true
+        wakeUp()
+        inactivityTask?.cancel()
+        inactivityTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self else { return }
+                if self.sceneIsActive && self.isWorkerActive { self.sleepIfInactive(at: ProcessInfo.processInfo.systemUptime) }
+            }
+        }
         guard !foreground else {
             // Returning from an inactive scene can keep the same listener alive.
             setIdleTimerDisabled(isWorkerActive && sceneIsActive)
             return
         }
-        wakeUp()
         foreground = true
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
@@ -154,7 +178,23 @@ final class AppState: ObservableObject {
         }
     }
 
+    func sleepIfInactive(at time: TimeInterval) {
+        if !isSleepMode && inactivity.expired(at: time) { enterSleepMode() }
+    }
+
+    func userInteracted(wake: Bool = true) {
+        if isSleepMode && wake { wakeUp() }
+        else { inactivity.reset(at: ProcessInfo.processInfo.systemUptime) }
+    }
+
+    func memoryWarning() {
+        previews.clear()
+        objectWillChange.send()
+        releaseModels()
+    }
+
     func wakeUp() {
+        inactivity.reset(at: ProcessInfo.processInfo.systemUptime)
         displayGuardTask?.cancel()
         displayGuardTask = nil
         isSleepMode = false
@@ -165,6 +205,8 @@ final class AppState: ObservableObject {
 
     // Synchronous so scene transitions/termination restore the display before any await.
     func restoreDisplay() {
+        inactivityTask?.cancel()
+        inactivityTask = nil
         sceneIsActive = false
         wakeUp()
         setIdleTimerDisabled(false)
@@ -206,6 +248,8 @@ final class AppState: ObservableObject {
     }
 
     private func refreshOLEDLayout() {
+        // Show the current native snapshot while the next Wasm layout is pending.
+        oledLayout = nil
         layoutGeneration &+= 1
         // Coalesce rapid page/snapshot changes into the latest input. Keep at most
         // one renderer call alive, even if a trusted module takes unusually long.

@@ -93,7 +93,11 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 - `UI/`: fundo preto; abrir/retornar ao primeiro plano mantém o brilho normal
   do iOS e `isSleepMode = false`. O botão nativo **Sleep**, acessível nos layouts
   nativo e Wasm, salva o brilho atual e ativa manualmente o teto OLED <=12%
-  (sem aumentar brilho menor) e o pixel shift suave a cada 30 segundos.
+  (sem aumentar brilho menor) e a proteção de tela completa em movimento (~22 pt/s configurável).
+  Sem interação por 120 s, entrar em Sleep com cena e HTTP ativos. Toques/cliques/rolagens
+  reiniciam o prazo; toque global acorda. Ocultar abas, gráficos, cabeçalho e rodapé
+  no Sleep e mover todo o bloco de estado dentro da Safe Area. Movimento reduzido
+  usa mudanças discretas a cada 30 s.
   **Acordar** restaura o brilho salvo e interrompe o pixel shift. Sair do
   primeiro plano, parar o servidor ou receber a notificação de término também
   sai do Sleep e restaura brilho/temporizador de modo síncrono, antes de awaits.
@@ -124,3 +128,16 @@ de serviços do computador.
    ativa. O HTTP inicial destina-se a uma LAN confiável, sem autenticação/TLS.
 7. Validar Swift/YAML e executar os testes relevantes. O build iOS definitivo
    precisa do SDK Apple no runner macOS; parsing no Linux não substitui esse build.
+
+## Previews e métricas de sessão OLED
+
+- Preview opcional em UserDefaults, pixels e caixas somente em RAM: oito acessos,
+  até 256 × 256 RGBA8 por miniatura (~2 MiB no total). Gerar fora da main thread;
+  desativação e aviso de memória limpam e invalidam capturas em andamento.
+- Catálogo YOLO, preferências, previews e proteção Sleep pertencem ao host SwiftUI,
+  disponíveis também com HUD Wasm. Não enviar pixels pela ABI Wasm.
+- Contar cargas frias bem-sucedidas e trocas de identidade separadamente;
+  reutilização zera a sequência de trocas. Quatro trocas consecutivas alertam
+  possível thrashing. Não alterar a propriedade exclusiva do slot Core ML.
+- `cancellation_requests` inclui finalizados e ativo cancelando; `cancelled_jobs`
+  continua terminal. Nunca antecipar a liberação da FIFO ao pedir cancelamento.

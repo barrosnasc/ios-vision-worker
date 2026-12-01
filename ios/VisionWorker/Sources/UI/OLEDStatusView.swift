@@ -2,51 +2,44 @@ import SwiftUI
 
 struct OLEDStatusView: View {
     @ObservedObject var appState: AppState
-    @State private var shiftIndex = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    private let shifts: [CGSize] = [.zero, CGSize(width: 5, height: 3), CGSize(width: -4, height: 5), CGSize(width: -5, height: -3), CGSize(width: 4, height: -5)]
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 12) {
-                operationalHeader
-                    .offset(contentShift)
-                pagePicker
-                if appState.uiPage == .accesses || appState.uiPage == .metadata { accessNavigation }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let input = appState.oledInput {
-                            customLayout(appState.oledLayout ?? HUDPresentation.layout(input))
-                            if appState.uiPage == .metadata { metadataDetails(input) }
-                        } else { Text(appState.serverMessage).font(.body) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 6)
-                    .offset(contentShift)
-                }
-                .scrollIndicators(.visible)
-                footer
-            }
-            .foregroundStyle(Color(white: 0.78))
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .frame(maxWidth: 540)
-        }
-        .task(id: appState.isSleepMode) {
-            shiftIndex = 0
-            guard appState.isSleepMode else { return }
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                guard !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 2)) { shiftIndex = (shiftIndex + 1) % shifts.count }
-            }
-        }
-    }
+            if appState.isSleepMode {
+                SleepScreensaver(appState: appState)
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    operationalHeader
 
-    private var contentShift: CGSize { appState.isSleepMode ? shifts[shiftIndex] : .zero }
+                    pagePicker
+                    if appState.uiPage == .accesses || appState.uiPage == .metadata { accessNavigation }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let input = appState.oledInput {
+                                customLayout(appState.oledLayout ?? HUDPresentation.layout(input))
+                                if appState.uiPage == .metadata { metadataDetails(input) }
+                                if appState.uiPage == .network { appPreferences }
+                                if appState.uiPage == .overview || appState.uiPage == .usage { slotStatistics(input) }
+                            } else { Text(appState.serverMessage).font(.body) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 6)
+
+                    }
+                    .scrollIndicators(.visible)
+                    footer
+                }
+                .foregroundStyle(Color(white: 0.78))
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 540)
+            }
+        }
+        .background(InteractionObserver { shouldWake in appState.userInteracted(wake: shouldWake) })
+    }
 
     private var titleStyle: OLEDFontSpec {
         appState.oledLayout?.typography?.title ?? OLEDFontSpec(textStyle: .title2, weight: .semibold)
@@ -131,12 +124,20 @@ struct OLEDStatusView: View {
         VStack(alignment: .leading, spacing: 18) {
             // Page numbers and IDs are not the primary operational headline.
             if let title = layout.title { Text(title).font(pageTitleStyle.font).tracking(CGFloat(pageTitleStyle.tracking)).foregroundStyle(Color(white: 0.62)) }
-            ForEach(Array((layout.sections ?? [OLEDSection(title: "", rows: layout.rows)]).enumerated()), id: \.offset) { _, section in
-                VStack(alignment: .leading, spacing: 9) {
-                    if !section.title.isEmpty { Text(section.title).font(sectionTitleStyle.font).tracking(CGFloat(sectionTitleStyle.tracking)).foregroundStyle(Color(white: 0.66)) }
-                    ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
-                        line(row).foregroundStyle(toneColor(row.tone))
+            ForEach(Array((layout.sections ?? [OLEDSection(title: "", rows: layout.rows)]).enumerated()), id: \.offset) { index, section in
+                HStack(alignment: .top, spacing: 10) {
+                    if appState.uiPage == .accesses, appState.previewEnabled,
+                       let accesses = appState.oledInput?.recentAccesses,
+                       let access = accesses.reversed().dropFirst(appState.accessPage * 4 + index).first,
+                       let preview = appState.previews.preview(for: access.jobID) {
+                        Image(decorative: preview.image, scale: 1).resizable().scaledToFit().frame(width: 64, height: 64)
                     }
+                    VStack(alignment: .leading, spacing: 9) {
+                        if !section.title.isEmpty { Text(section.title).font(sectionTitleStyle.font).tracking(CGFloat(sectionTitleStyle.tracking)).foregroundStyle(Color(white: 0.66)) }
+                        ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
+                            line(row).foregroundStyle(toneColor(row.tone))
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -169,11 +170,42 @@ struct OLEDStatusView: View {
     @ViewBuilder
     private func metadataDetails(_ input: OLEDUIInput) -> some View {
         if let access = input.recentAccesses.reversed().dropFirst(input.accessPage).first {
+            if appState.previewEnabled, let preview = appState.previews.preview(for: access.jobID) {
+                PreviewDetail(preview: preview)
+            }
             DisclosureGroup("Metadados e pedido completos") {
                 Text(detailText(access)).font(.footnote.monospaced()).textSelection(.enabled)
             }.font(.subheadline)
         }
     }
+    private func slotStatistics(_ input: OLEDUIInput) -> some View {
+        let metrics = input.modelObservation.slotMetrics
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Trocas de slot: \(metrics.switches) · cargas frias: \(metrics.coldLoads)")
+            Text("Última carga fria: \(HUDPresentation.time(metrics.lastColdLoadMS))")
+            Text("Cancelamentos solicitados: \(input.cancellationRequests) · finalizados: \(input.cancelledJobs)")
+            if metrics.thrashing { Text("Trocas consecutivas: possível thrashing").foregroundStyle(.orange) }
+        }.font(.callout)
+    }
+
+    private var appPreferences: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Preferências do app").font(.headline)
+            Toggle("Preview de imagens em RAM", isOn: $appState.previewEnabled)
+            Text("Sleep: \(Int(appState.sleepSpeed)) pt/s · automático após 2 min")
+            Slider(value: $appState.sleepSpeed, in: 5...80, step: 1).accessibilityLabel("Velocidade do Sleep em pontos por segundo")
+            Text("Catálogo YOLO").font(.headline)
+            ForEach(appState.snapshot?.yoloModels ?? [], id: \.role) { model in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(appState.snapshot?.activeModel == model.role ? "● " : "")\(model.role) · \(model.installed ? "instalado" : "ausente")")
+                        .fontWeight(appState.snapshot?.activeModel == model.role ? .bold : .regular)
+                    Text("coreml_verified: \(model.coremlVerified.map { String($0) } ?? "desconhecido") · \(model.classNames.count) classes")
+                    Text(model.classNames.prefix(8).joined(separator: ", ") + (model.classNames.count > 8 ? "…" : ""))
+                }.font(.callout)
+            }
+        }
+    }
+
     private func detailText(_ access: OLEDUIInput.Access) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

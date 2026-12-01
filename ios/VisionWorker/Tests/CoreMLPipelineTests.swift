@@ -152,6 +152,9 @@ final class CoreMLPipelineTests: XCTestCase {
         XCTAssertEqual(progress.phase, .preparing)
         XCTAssertEqual(progress.activeModel, "ccip")
         XCTAssertEqual(progress.requestedModel, "ccip")
+        XCTAssertEqual(progress.slotMetrics.coldLoads, 2)
+        XCTAssertEqual(progress.slotMetrics.switches, 1)
+        XCTAssertGreaterThan(progress.slotMetrics.lastColdLoadMS ?? 0, 0)
         await runner.releaseActiveModel()
     }
 

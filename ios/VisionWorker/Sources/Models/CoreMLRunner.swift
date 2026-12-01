@@ -161,7 +161,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     let access = SlotAccess(model: role, disposition: !changed ? .reused : (previousRole == nil ? .loaded : .switched),
                                            computeUnits: slotCompute?.rawValue, fallbackCPU: slotFallback)
                     result.cacheEvents.append(access)
-                    lock.withLock { activity.lastSlotAccess = access }
+                    lock.withLock { activity.lastSlotAccess = access; if !changed { activity.slotMetrics.reused() } }
                     finishStage()
                     try check(cancellation, generation: generation)
                     guard model != nil else { throw InferenceError(code: "model_load_failed", message: "Modelo indisponível: \(role).") }
@@ -264,6 +264,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
     private func load(_ descriptor: ModelManifest, compute: DetectionOptions.Compute,
                       requested: DetectionOptions.Compute, fallback: Bool = false) throws {
         // Never return/retain an MLModel outside this queue or overlap old/new slots.
+        let loadStart = DispatchTime.now().uptimeNanoseconds
         clear()
         let base = directory.appending(path: descriptor.role, directoryHint: .isDirectory)
         let compiled = base.appending(path: "model.mlmodelc", directoryHint: .isDirectory)
@@ -286,6 +287,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
         }
         manifest = descriptor; slotRequestedCompute = requested; slotCompute = compute; slotFallback = fallback
         lock.withLock {
+            activity.slotMetrics.loaded(model: descriptor.role, milliseconds: Double(DispatchTime.now().uptimeNanoseconds - loadStart) / 1_000_000)
             identity = descriptor.role
             activity.coremlVerified = descriptor.detection?.coremlVerified ?? true
             activity.modelStatus = descriptor.detection?.status ?? "verified"
