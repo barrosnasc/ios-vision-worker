@@ -4,8 +4,10 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão **0.4.0 (18)** acrescenta detecção opcional YOLO11 no cache Core ML
-de um slot e cache do codec no CI. Mantém identificação de jobs e cancelamento
+A versão **0.5.0 (19)** acrescenta Sleep OLED em movimento, auto-sleep de 2 minutos,
+previews opcionais em RAM, catálogo YOLO na tela e métricas de trocas do slot.
+Mantém detecção opcional YOLO11 no cache Core ML de um slot, cache do codec no CI,
+identificação de jobs e cancelamento
 cooperativo via HTTP. Usa libjxl estático via Rust para miniaturas JXL
 **VarDCT lossy**, com `effort=3` e qualidade perceptual configurável, mesmo sem
 escrita JXL no ImageIO. O
