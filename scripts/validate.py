@@ -67,7 +67,10 @@ def validate_config() -> None:
     workflow = configs[".github/workflows/build-ios-ipa.yml"]
     assert workflow["on"]["push"]["branches"] == ["main"]
     assert "workflow_dispatch" in workflow["on"]
-    assert workflow["jobs"]["build"]["runs-on"] == "macos-15"
+    runners = workflow["on"]["workflow_dispatch"]["inputs"]["macos_runner"]
+    assert runners["default"] == "macos-15"
+    assert runners["options"] == ["macos-15", "macos-15-intel"]
+    assert workflow["jobs"]["build"]["runs-on"] == "${{ inputs.macos_runner || 'macos-15' }}"
     jobs = workflow["jobs"]
     assert jobs["validate"]["runs-on"] == jobs["wasm"]["runs-on"] == "ubuntu-24.04"
     assert jobs["wasm"]["needs"] == "validate"

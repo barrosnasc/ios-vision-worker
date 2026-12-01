@@ -1162,7 +1162,11 @@ assinatura. Parsing Swift no Linux não comprova typecheck, XCTest ou build iOS.
 ## Pipeline CI: caches e diagnóstico de falhas
 
 O workflow separa validação portátil, Wasm e build Apple em três jobs; o último
-continua em `macos-15`. No job Apple, preparação, resolução de dependências,
+usa `macos-15` por padrão. Em **Run workflow**, a opção `macos_runner` permite
+escolher `macos-15-intel` quando o pool ARM estiver sem capacidade. Ambos usam
+macOS 15 e geram o mesmo alvo iPhone arm64; caches binários permanecem separados
+por arquitetura/toolchain. O fallback é explícito, sem iniciar dois builds nem
+ocultar uma falha real de teste. No job Apple, preparação, resolução de dependências,
 boot do simulador, compilação do XCTest, execução, verificação do total de testes,
 Release e empacotamento aparecem como etapas distintas. A configuração do app
 não adiciona assinatura, secrets nem extensões.

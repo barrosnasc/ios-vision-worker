@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: macOS 15 runner (Intel is an alternative when ARM capacity is unavailable)
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
 
 permissions:
   contents: read
@@ -95,7 +103,7 @@ jobs:
 
   build:
     needs: [validate, wasm]
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
