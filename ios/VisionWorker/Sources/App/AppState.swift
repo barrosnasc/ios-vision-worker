@@ -8,7 +8,9 @@ final class AppState: ObservableObject {
     @Published private(set) var serverMessage = "Iniciando…"
     @Published private(set) var isWorkerActive = false
     @Published private(set) var listenerState = "starting"
-    @Published private(set) var oledLayout: OLEDLayout?
+    @Published private(set) var layoutStore = HUDLayoutStore()
+    var oledLayout: OLEDLayout? { layoutStore.layout }
+    @Published private(set) var selectedAccessID: String?
     @Published private(set) var isSleepMode = false
     @Published private(set) var uiPage: OLEDPage = .overview
     @Published private(set) var accessPage = 0
@@ -45,7 +47,7 @@ final class AppState: ObservableObject {
 
     func cancelRunningJob() {
         guard let id = snapshot?.jobs.first(where: { $0.state == .running || $0.state == .cancelling })?.jobID else { return }
-        Task { _ = await worker.cancel(id: id); snapshot = await worker.snapshot(); refreshOLEDLayout() }
+        Task { _ = await worker.cancel(id: id); receiveSnapshot(await worker.snapshot()); refreshOLEDLayout() }
     }
     private var originalBrightness: CGFloat?
     private lazy var server = LocalHTTPServer(worker: worker) { [weak self] status in
@@ -101,10 +103,9 @@ final class AppState: ObservableObject {
                 let snapshot = await worker.snapshot()
                 let ip = await Task.detached(priority: .utility) { NetworkAddress.localIPv4() }.value
                 guard !Task.isCancelled else { return }
-                self?.snapshot = snapshot
+                self?.receiveSnapshot(snapshot)
                 self?.localIP = ip
                 if let self {
-                    self.accessPage = min(self.accessPage, self.maximumAccessPage)
                     self.refreshOLEDLayout()
                 }
                 do { try await Task.sleep(for: .milliseconds(snapshot.state == .busy ? 500 : 2000)) } catch { return }
@@ -126,7 +127,7 @@ final class AppState: ObservableObject {
         if let listenerToStop { server.stop(generation: listenerToStop) }
         isWorkerActive = false
         listenerState = "stopped"
-        oledLayout = nil
+        layoutStore = HUDLayoutStore()
         serverMessage = "Pausado"
         await worker.setAccepting(false, generation: generation)
     }
@@ -217,7 +218,37 @@ final class AppState: ObservableObject {
         writeBrightness(min(readBrightness(), 0.12))
     }
 
+    var followsLatestAccesses: Bool { accessCursor.ids == nil }
+
     var visibleAccesses: [JobAccessTrace] { accessCursor.window(snapshot?.recentAccesses ?? []) }
+
+    var selectedAccess: JobAccessTrace? {
+        guard let selectedAccessID else { return nil }
+        return visibleAccesses.first { $0.jobID == selectedAccessID }
+    }
+
+    func receiveSnapshot(_ value: WorkerSnapshot) {
+        snapshot = value
+        // Dados follows arrivals until the user opens a card or browses older records.
+        if uiPage == .metadata && followsLatestAccesses {
+            selectedAccessID = visibleAccesses.last?.jobID
+            accessPage = 0
+        }
+        if uiPage == .metadata, let selectedAccessID,
+           let index = Array(visibleAccesses.reversed()).firstIndex(where: { $0.jobID == selectedAccessID }) {
+            accessPage = index
+        } else { accessPage = min(accessPage, maximumAccessPage) }
+    }
+
+    func openAccess(id: String) {
+        let window = visibleAccesses
+        guard let index = Array(window.reversed()).firstIndex(where: { $0.jobID == id }) else { return }
+        accessCursor.pin(window)
+        selectedAccessID = id
+        uiPage = .metadata
+        accessPage = index
+        refreshOLEDLayout()
+    }
 
     var maximumAccessPage: Int { max(0, (visibleAccesses.count - 1) / (uiPage == .metadata ? 1 : 4)) }
 
@@ -225,31 +256,42 @@ final class AppState: ObservableObject {
         snapshot.map {
             OLEDUIInput(snapshot: $0, ipv4: localIP, port: port, listenerState: listenerState,
                         sleepMode: isSleepMode, appVersion: appVersion, serverMessage: serverMessage,
-                        page: uiPage, accessPage: accessPage, accessWindow: visibleAccesses, diagnostics: hudDiagnostics)
+                        page: uiPage, accessPage: accessPage, accessWindow: uiPage == .metadata && selectedAccess == nil ? [] : visibleAccesses, diagnostics: hudDiagnostics)
         }
     }
 
     func selectPage(_ page: OLEDPage) {
+        if page == .accesses && page == uiPage {
+            selectAccessPage(0)
+            return
+        }
         guard page != uiPage else { return }
         uiPage = page
         accessCursor.followLatest()
-        if page == .metadata { accessCursor.pin(snapshot?.recentAccesses ?? []) }
+        selectedAccessID = page == .metadata ? visibleAccesses.last?.jobID : nil
         accessPage = 0
         refreshOLEDLayout()
     }
 
     func selectAccessPage(_ page: Int) {
         let selected = min(max(0, page), maximumAccessPage)
+        if selected == 0 && (uiPage == .accesses || uiPage == .metadata) {
+            accessCursor.followLatest()
+            accessPage = 0
+            if uiPage == .metadata { selectedAccessID = visibleAccesses.last?.jobID }
+            refreshOLEDLayout()
+            return
+        }
         guard selected != accessPage else { return }
         if selected > 0 && accessCursor.ids == nil { accessCursor.pin(snapshot?.recentAccesses ?? []) }
-        if selected == 0 && uiPage == .accesses { accessCursor.followLatest() }
         accessPage = selected
+        if uiPage == .metadata { selectedAccessID = visibleAccesses.reversed().dropFirst(selected).first?.jobID }
         refreshOLEDLayout()
     }
 
     private func refreshOLEDLayout() {
-        // Show the current native snapshot while the next Wasm layout is pending.
-        oledLayout = nil
+        // Do not alternate native/Wasm typography on every telemetry poll.
+        layoutStore.begin(page: uiPage, selection: uiPage == .metadata ? selectedAccess?.jobID : nil)
         layoutGeneration &+= 1
         // Coalesce rapid page/snapshot changes into the latest input. Keep at most
         // one renderer call alive, even if a trusted module takes unusually long.
@@ -262,7 +304,7 @@ final class AppState: ObservableObject {
                 let rendered = await uiRenderer.renderDetailed(input)
                 guard !Task.isCancelled, let self else { return }
                 guard self.layoutGeneration == generation else { continue }
-                self.oledLayout = rendered.layout
+                self.layoutStore.accept(rendered.layout, page: self.uiPage)
                 self.hudDiagnostics = rendered.diagnostics
                 return
             }

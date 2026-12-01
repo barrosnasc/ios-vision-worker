@@ -113,3 +113,19 @@ struct AccessCursor {
         return ids.compactMap { lookup[$0] }
     }
 }
+
+/// Keep a rendered page stable while its replacement is being computed.
+struct HUDLayoutStore {
+    private(set) var page: OLEDPage?
+    private(set) var layout: OLEDLayout?
+    private var selection: String?
+    mutating func begin(page: OLEDPage, selection: String? = nil) {
+        if self.page != page || self.selection != selection {
+            layout = nil; self.page = page; self.selection = selection
+        }
+    }
+    mutating func accept(_ layout: OLEDLayout?, page: OLEDPage) {
+        guard self.page == page else { return }
+        self.layout = layout
+    }
+}

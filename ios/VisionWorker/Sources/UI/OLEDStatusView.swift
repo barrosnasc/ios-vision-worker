@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct OLEDStatusView: View {
     @ObservedObject var appState: AppState
@@ -15,27 +16,33 @@ struct OLEDStatusView: View {
 
                     pagePicker
                     if appState.uiPage == .accesses || appState.uiPage == .metadata { accessNavigation }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            if let input = appState.oledInput {
-                                customLayout(appState.oledLayout ?? HUDPresentation.layout(input))
-                                if appState.uiPage == .metadata { metadataDetails(input) }
-                                if appState.uiPage == .network { appPreferences }
-                                if appState.uiPage == .overview || appState.uiPage == .usage { slotStatistics(input) }
-                            } else { Text(appState.serverMessage).font(.body) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 6)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                if let input = appState.oledInput {
+                                    if appState.uiPage == .metadata { metadataDetails(input) }
+                                    if appState.uiPage == .accesses { accessCards(input) }
+                                    else { customLayout(appState.uiPage == .queue ? HUDPresentation.layout(input) : appState.oledLayout ?? HUDPresentation.layout(input)) }
+                                    if appState.uiPage == .network { appPreferences }
+                                    if appState.uiPage == .overview || appState.uiPage == .usage { slotStatistics(input) }
+                                } else { Text(appState.serverMessage).font(.body) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id("page-top")
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 6)
 
+                        }
+                        .scrollIndicators(.visible)
+                        .onChange(of: appState.uiPage) { _, _ in proxy.scrollTo("page-top", anchor: .top) }
+                        .onChange(of: appState.selectedAccessID) { _, _ in proxy.scrollTo("page-top", anchor: .top) }
                     }
-                    .scrollIndicators(.visible)
                     footer
                 }
                 .foregroundStyle(Color(white: 0.78))
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
-                .frame(maxWidth: 540)
+                .frame(maxWidth: 540, maxHeight: .infinity, alignment: .top)
             }
         }
         .background(InteractionObserver { shouldWake in appState.userInteracted(wake: shouldWake) })
@@ -57,14 +64,15 @@ struct OLEDStatusView: View {
                 Text(HUDPresentation.availability(input))
                     .font(titleStyle.font).tracking(CGFloat(titleStyle.tracking))
                     .foregroundStyle(input.state == "conserving" || input.listenerState == "failed" ? Color(white: 0.94) : Color(white: 0.85))
-                if let active = input.activeJob {
-                    Text(active.state == "cancelling" ? "Cancelamento solicitado · aguardando saída" :
-                         "\(input.modelObservation.phase == .idle ? "Processando" : input.modelObservation.phase.title)\(input.modelObservation.requestedModel.map { " · \($0.uppercased())" } ?? "")")
-                        .font(.body.weight(.medium))
-                }
+                Text(input.activeJob.map { active in
+                    active.state == "cancelling" ? "Cancelamento solicitado · aguardando saída" :
+                        "\(input.modelObservation.phase == .idle ? "Processando" : input.modelObservation.phase.title)\(input.modelObservation.requestedModel.map { " · \($0.uppercased())" } ?? "")"
+                } ?? "Aguardando requisições")
+                    .font(.body.weight(.medium))
+                    .lineLimit(2)
+                    .frame(height: UIFont.preferredFont(forTextStyle: .body).lineHeight * 2, alignment: .topLeading)
                 Text("Slot: \(input.activeModel?.uppercased() ?? "vazio") · Fila: \(input.queueDepth) aguardando")
                     .font(.callout).monospacedDigit()
-                if input.hudReason.isEmpty == false { Text("HUD nativo · \(input.hudReason)").font(.footnote).foregroundStyle(Color(white: 0.62)) }
             } else { Text("INICIANDO").font(titleStyle.font).tracking(CGFloat(titleStyle.tracking)) }
         }
         .padding(.horizontal, 5)
@@ -97,7 +105,7 @@ struct OLEDStatusView: View {
             Text("\(appState.accessPage + 1)/\(appState.maximumAccessPage + 1)").monospacedDigit()
             Spacer(minLength: 4)
             Button("Recentes") { appState.selectAccessPage(appState.accessPage - 1) }
-                .disabled(appState.accessPage == 0)
+                .disabled(appState.accessPage == 0 && appState.followsLatestAccesses)
         }
         .font(.subheadline)
         .buttonStyle(HUDButtonStyle())
@@ -124,14 +132,8 @@ struct OLEDStatusView: View {
         VStack(alignment: .leading, spacing: 18) {
             // Page numbers and IDs are not the primary operational headline.
             if let title = layout.title { Text(title).font(pageTitleStyle.font).tracking(CGFloat(pageTitleStyle.tracking)).foregroundStyle(Color(white: 0.62)) }
-            ForEach(Array((layout.sections ?? [OLEDSection(title: "", rows: layout.rows)]).enumerated()), id: \.offset) { index, section in
+            ForEach(Array((layout.sections ?? [OLEDSection(title: "", rows: layout.rows)]).enumerated()), id: \.offset) { _, section in
                 HStack(alignment: .top, spacing: 10) {
-                    if appState.uiPage == .accesses, appState.previewEnabled,
-                       let accesses = appState.oledInput?.recentAccesses,
-                       let access = accesses.reversed().dropFirst(appState.accessPage * 4 + index).first,
-                       let preview = appState.previews.preview(for: access.jobID) {
-                        Image(decorative: preview.image, scale: 1).resizable().scaledToFit().frame(width: 64, height: 64)
-                    }
                     VStack(alignment: .leading, spacing: 9) {
                         if !section.title.isEmpty { Text(section.title).font(sectionTitleStyle.font).tracking(CGFloat(sectionTitleStyle.tracking)).foregroundStyle(Color(white: 0.66)) }
                         ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
@@ -167,16 +169,48 @@ struct OLEDStatusView: View {
         }
     }
 
+    private func accessCards(_ input: OLEDUIInput) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Acessos · toque para ver Dados").font(.footnote)
+            ForEach(Array(input.recentAccesses.reversed().dropFirst(input.accessPage * 4).prefix(4)), id: \.jobID) { access in
+                Button { appState.openAccess(id: access.jobID) } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        if appState.previewEnabled {
+                            if let preview = appState.previews.preview(for: access.jobID) {
+                                Image(decorative: preview.image, scale: 1).resizable().scaledToFit().frame(width: 64, height: 64)
+                            } else { Image(systemName: "photo").foregroundStyle(Color(white: 0.4)).frame(width: 64, height: 64) }
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(HUDPresentation.profile(access)).font(.subheadline.weight(.medium))
+                            Text("\(HUDPresentation.result(access.state)) · \(HUDPresentation.time(access.durationMS))").font(.callout)
+                            Text("\(String(access.jobID.prefix(8))) · \(access.width.map(String.init) ?? "—") × \(access.height.map(String.init) ?? "—")").font(.footnote)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right").font(.footnote)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Abre os dados e o preview deste acesso")
+            }
+            if input.recentAccesses.isEmpty { Text("Nenhuma requisição") }
+        }
+    }
+
     @ViewBuilder
     private func metadataDetails(_ input: OLEDUIInput) -> some View {
-        if let access = input.recentAccesses.reversed().dropFirst(input.accessPage).first {
+        if let trace = appState.selectedAccess {
+            let access = OLEDUIInput.Access(trace)
             if appState.previewEnabled, let preview = appState.previews.preview(for: access.jobID) {
-                PreviewDetail(preview: preview)
+                PreviewDetail(preview: preview).id(access.jobID)
+            } else {
+                Text(appState.previewEnabled ? "Preview indisponível em RAM: fora dos oito acessos recentes, imagem não decodificável ou buffer liberado por memória." : "Ative Preview de imagens em RAM em Rede antes de enviar a imagem.")
+                    .font(.footnote)
             }
             DisclosureGroup("Metadados e pedido completos") {
                 Text(detailText(access)).font(.footnote.monospaced()).textSelection(.enabled)
-            }.font(.subheadline)
-        }
+            }.font(.subheadline).id(access.jobID)
+        } else { Text("Selecione um acesso em Acessos. O registro pode ter saído do histórico em RAM.").font(.callout) }
     }
     private func slotStatistics(_ input: OLEDUIInput) -> some View {
         let metrics = input.modelObservation.slotMetrics

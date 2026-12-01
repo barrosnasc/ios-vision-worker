@@ -209,7 +209,11 @@ actor WorkerService {
     private let maximumWaitingJobs: Int
     private var machine = WorkerStateMachine()
     private var waiting: [Job] = []
-    private var running: (id: UUID, request: JobRequestSummary, queueWaitMS: Double, task: Task<PipelineOutput, Error>, cancelRequested: Bool)?
+    private struct ExecutionResult: Sendable {
+        let pipeline: Result<PipelineOutput, Error>
+        let preview: PreviewBuffer.Capture?
+    }
+    private var running: (id: UUID, request: JobRequestSummary, queueWaitMS: Double, task: Task<ExecutionResult, Never>, cancelRequested: Bool)?
     private var recent: [JobStatus] = []
     private var recentAccesses: [JobAccessTrace] = []
     private let maximumRecentJobs = 64
@@ -478,20 +482,21 @@ actor WorkerService {
                 continue
             }
             let start = DispatchTime.now().uptimeNanoseconds
-            let task = Task.detached(priority: .utility) { [pipeline, previews, id = job.id.uuidString, data = job.data, waitMS = job.waitMS, selection = job.selection] in
-                try Task.checkCancellation()
+            let task = Task.detached(priority: .utility) { [pipeline, previews, data = job.data, waitMS = job.waitMS, selection = job.selection] in
                 do {
+                    try Task.checkCancellation()
                     let output = try await pipeline.execute(imageData: data, waitMS: waitMS, selection: selection)
-                    if !Task.isCancelled { previews.capture(data, id: id, detections: output.inference?.detections ?? [], modelRole: output.inference?.modelRole) }
-                    return output
+                    let preview = Task.isCancelled ? nil : previews.prepare(data,
+                        detections: output.inference?.detections ?? [], modelRole: output.inference?.modelRole)
+                    return ExecutionResult(pipeline: .success(output), preview: preview)
                 } catch {
-                    if !Task.isCancelled { previews.capture(data, id: id) }
-                    throw error
+                    return ExecutionResult(pipeline: .failure(error), preview: Task.isCancelled ? nil : previews.prepare(data))
                 }
             }
             telemetry.setBusy(true, now: start)
             running = (job.id, job.request, Self.milliseconds(start - job.submittedAt), task, false)
-            let result = await task.result
+            let execution = await task.value
+            let result = execution.pipeline
             let queueWaitMS = Self.milliseconds(start - job.submittedAt)
             telemetry.setBusy(false, now: DispatchTime.now().uptimeNanoseconds)
             // Cancellation and completion are linearized by this actor, even
@@ -516,6 +521,9 @@ actor WorkerService {
                 finish(job, state: .cancelled, result: .failure(JobControlError.cancelled(job.id)), trace: trace)
                 continue
             }
+            // No await between publishing the preview and appending its access.
+            // Queued cancellation cannot prune a preview before its job is recorded.
+            if let preview = execution.preview { previews.commit(preview, id: job.id.uuidString) }
             do {
                 let output = try result.get()
                 let end = DispatchTime.now().uptimeNanoseconds

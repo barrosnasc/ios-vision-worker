@@ -4,8 +4,10 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão **0.5.0 (19)** acrescenta Sleep OLED em movimento, auto-sleep de 2 minutos,
-previews opcionais em RAM, catálogo YOLO na tela e métricas de trocas do slot.
+A versão **0.5.1 (20)** corrige a estabilidade da interface, a publicação dos previews
+em RAM e a navegação Acessos → Dados, e isola Rust/JXL em um job de CI próprio.
+Inclui Sleep OLED em movimento, auto-sleep de 2 minutos, previews opcionais,
+catálogo YOLO na tela e métricas de trocas do slot.
 Mantém detecção opcional YOLO11 no cache Core ML de um slot, cache do codec no CI,
 identificação de jobs e cancelamento
 cooperativo via HTTP. Usa libjxl estático via Rust para miniaturas JXL
@@ -56,7 +58,7 @@ scripts/validate.py               validação de sintaxe/configuração no Linux
    publicando `VisionWorker-Wasm`. Depois, um único runner `macos-15` prepara
    o codec e os modelos sintéticos de teste, resolve SwiftPM, inicia o simulador,
    compila com `build-for-testing` e executa com `test-without-building`.
-   O gate exige os 109 XCTests sem falhas antes do Release para
+   O gate exige os 117 XCTests sem falhas antes do Release para
    `generic/platform=iOS`, com deployment target iOS 18.0, sem assinatura.
 3. Baixe o artefato **VisionWorker-unsigned** da execução concluída. Extraia o ZIP
    do artefato: dentro dele estará **VisionWorker-unsigned.ipa**, cujo conteúdo é
@@ -639,7 +641,7 @@ efeitos parciais, descoberta em health e cancelamento ao atravessar GCD.
 ou cancelar enquanto o POST estiver aberto, gere um UUID e envie-o em
 `X-Job-ID`. O servidor rejeita com 409 um ID já em uso ou presente no histórico.
 
-`GET /pipelines/jobs` lista no máximo três jobs ativos/enfileirados com `job_id`, `state`, `queue_wait_ms` e `queue_order`. `GET /pipelines/jobs/{id}` retorna `job_id` e `state` com HTTP 200 (202 durante
+`GET /pipelines/jobs` lista no máximo quatro jobs ativos/enfileirados com `job_id`, `state`, `queue_wait_ms` e `queue_order`. `GET /pipelines/jobs/{id}` retorna `job_id` e `state` com HTTP 200 (202 durante
 `cancelling`). Os estados são `queued`, `running`, `cancelling`, `cancelled`,
 `completed` e `failed`. O worker guarda em memória o estado dos últimos 64
 jobs finalizados. IDs desconhecidos ou expirados retornam 404.
@@ -1155,13 +1157,13 @@ cancelamento solicitado; `cancelled_jobs` conta somente finalizados. A solicita�
 não libera o slot/FIFO até o pipeline sair. A ação nativa atualiza seu snapshot
 assim que o worker confirma a solicitação.
 
-A suíte contém **109 XCTests** (os 100 anteriores e nove novos); o gate do CI
-exige pelo menos 109 testes sem falhas, seguido do build Release iOS 18.0 sem
+A suíte contém **117 XCTests** (os 100 originais, nove de proteção OLED e oito de navegação/previews); o gate do CI
+exige pelo menos 117 testes sem falhas, seguido do build Release iOS 18.0 sem
 assinatura. Parsing Swift no Linux não comprova typecheck, XCTest ou build iOS.
 
 ## Pipeline CI: caches e diagnóstico de falhas
 
-O workflow separa validação portátil, Wasm e build Apple em três jobs; o último
+O workflow separa validação portátil, Wasm, codec Rust/JXL e build Apple em quatro jobs; o último
 usa `macos-15` por padrão. Em **Run workflow**, a opção `macos_runner` permite
 escolher `macos-15-intel` quando o pool ARM estiver sem capacidade. Ambos usam
 macOS 15 e geram o mesmo alvo iPhone arm64; caches binários permanecem separados
@@ -1176,7 +1178,7 @@ fontes Cargo, intermediários Wasm, downloads pip, fixtures sintéticas verifica
 XCFramework JXL testado e fontes SwiftPM. Chaves de artefatos Apple incluem o
 fingerprint de Xcode/SDK/compiladores e os arquivos que os produzem. As fixtures
 usam chave exata de toolchain, requisitos Python e scripts de geração/paridade;
-mesmo com cache, os testes Python de contrato e os 109 XCTests continuam obrigatórios.
+mesmo com cache, os testes Python de contrato e os 117 XCTests continuam obrigatórios.
 Os caches do job Apple são salvos logo após cada preparação bem-sucedida, antes
 que uma falha de compilação impeça seu reaproveitamento.
 
@@ -1192,13 +1194,31 @@ de resolução, codec, compilação, XCTest/Release e o `.xcresult` quando produ
 O resumo da execução informa hits de cada cache. Os módulos Wasm permanecem
 baixáveis mesmo se o job Apple falhar; o IPA só é publicado depois de todos os gates.
 
-### TODO de CI
+### Rust/JXL isolado e navegação OLED (0.5.1)
 
-- [ ] Extrair a preparação Rust/JXL para um job macOS próprio, com timeout e
-  diagnóstico independentes. Manter a seleção de runner, o cache exato por
-  toolchain/fontes e a execução dos testes Rust/C mesmo em cache hit. Publicar
-  o XCFramework, os testes de host e o manifesto de checksums como artefato;
-  o job Swift deverá baixá-los, restaurar a permissão executável dos testes e
-  verificar a integridade antes de compilar. Preservar o gate dos 109 XCTests
-  e o Release sem assinatura. A pipeline atual já foi validada; esta separação
-  fica como melhoria futura, conforme solicitado após o CI passar.
+A preparação Rust/JXL agora tem job `codec`, timeout e diagnóstico independentes.
+Ele roda os testes Rust/C inclusive em cache hit e publica `VisionWorker-JXL`,
+um arquivo tar com XCFramework, testes de host, checksums e identificação da
+toolchain. O job Swift baixa esse artefato, restaura a permissão executável,
+compara Xcode/SDK/arquitetura com o produtor e verifica os checksums e os testes
+de host antes de gerar o projeto. Rust e CMake deixam de ser instalados no job Swift.
+O artefato `VisionWorker-JXL-CI-<tentativa>` preserva os logs do codec em falhas.
+
+Na interface normal, o último layout da mesma página permanece enquanto o Wasm
+calcula sua atualização; a telemetria não alterna mais fontes/layouts nativo e
+Wasm a cada amostragem. Cabeçalho e rodapé ficam ancorados, com espaço estável
+para a atividade. O movimento continua exclusivo do protetor de tela Sleep.
+
+Cada cartão de **Acessos** abre **Dados** pelo UUID completo. O preview fica no
+início da página de Dados, com proporção explícita e seleção estável enquanto
+outros jobs concluem quando um cartão foi selecionado. Ao abrir Dados pela aba,
+a página acompanha o acesso mais recente; funciona também antes de chegar a
+primeira requisição. Abrir um cartão ou paginar para trás fixa a seleção para
+inspeção. O botão Recentes retoma o acompanhamento das novas imagens nas duas
+abas. Voltar para Acessos também acompanha os acessos recentes. Se o preview sair do buffer de oito imagens ou for liberado por pressão
+de memória, Dados informa a ausência em vez de exibir outra imagem.
+
+A utility task apenas prepara o preview. O worker publica a miniatura e o resumo
+do acesso juntos, sem await entre eles; cancelar um job pendente não pode mais
+podar um preview cujo job ativo ainda não entrou no histórico. A geração do buffer
+continua invalidando capturas antigas ao desativar a preferência ou limpar a RAM.

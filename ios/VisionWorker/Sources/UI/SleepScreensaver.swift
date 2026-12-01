@@ -71,7 +71,9 @@ struct PreviewDetail: View {
             if preview.modelRole.map(YOLOMetadata.roles.contains) == true {
                 Toggle("Caixas YOLO: \(showBoxes ? "on" : "off")", isOn: $showBoxes)
             }
-            Image(decorative: preview.image, scale: 1).resizable().aspectRatio(contentMode: .fit)
+            Image(decorative: preview.image, scale: 1).resizable()
+                .aspectRatio(CGFloat(preview.image.width) / CGFloat(preview.image.height), contentMode: .fit)
+                .frame(maxWidth: .infinity)
                 .overlay {
                     if showBoxes {
                         GeometryReader { proxy in

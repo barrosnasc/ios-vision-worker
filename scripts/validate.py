@@ -74,7 +74,9 @@ def validate_config() -> None:
     jobs = workflow["jobs"]
     assert jobs["validate"]["runs-on"] == jobs["wasm"]["runs-on"] == "ubuntu-24.04"
     assert jobs["wasm"]["needs"] == "validate"
-    assert set(jobs["build"]["needs"]) == {"validate", "wasm"}
+    assert jobs["codec"]["needs"] == "validate"
+    assert jobs["codec"]["runs-on"] == jobs["build"]["runs-on"]
+    assert set(jobs["build"]["needs"]) == {"validate", "wasm", "codec"}
     for job in jobs.values():
         for step in job["steps"]:
             if "run" in step:
@@ -86,6 +88,7 @@ def validate_config() -> None:
                 assert not any(name in paths for name in (
                     "DerivedData", "ModuleCache", "SDKStatCaches"
                 )), f"Unsafe Xcode cache: {paths}"
+    subprocess.run(["bash", "-n", str(ROOT / "scripts/ci-apple-toolchain.sh")], check=True)
     steps = jobs["build"]["steps"]
     assert any(step.get("if") == "always()" and
                step.get("uses", "").startswith("actions/upload-artifact") for step in steps)

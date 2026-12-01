@@ -101,15 +101,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  build:
-    needs: [validate, wasm]
+  codec:
+    name: Build and verify Rust JXL
+    needs: validate
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 45
+    outputs:
+      toolchain: ${{ steps.jxl-toolchain.outputs.digest }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      OMP_NUM_THREADS: "2"
-      OPENBLAS_NUM_THREADS: "2"
     defaults:
       run:
         shell: bash
@@ -127,16 +128,6 @@ jobs:
           path: ~/Library/Caches/Homebrew
           key: brew-tools-v2-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Install XcodeGen with Homebrew
-        run: |
-          set -euo pipefail
-          if ! brew list --versions xcodegen; then
-            brew install xcodegen
-          fi
-          xcodegen --version
-          xcodebuild -version
-          xcodebuild -showsdks
-
       - name: Ensure CMake for bundled static libjxl
         run: |
           if ! command -v cmake >/dev/null; then brew install cmake; fi
@@ -148,23 +139,6 @@ jobs:
         with:
           path: ~/Library/Caches/Homebrew
           key: ${{ steps.brew-cache.outputs.cache-primary-key }}
-
-      - name: Validate Swift syntax and plist
-        run: |
-          set -euo pipefail
-          xcrun swiftc -frontend -parse $(find ios/VisionWorker -name '*.swift' -print | sort)
-          plutil -lint ios/VisionWorker/Resources/Info.plist
-
-      - name: Download tested Wasm modules
-        uses: actions/download-artifact@v4
-        with:
-          name: VisionWorker-Wasm
-          path: build/wasm
-
-      - name: Install Wasm modules in app resources
-        run: |
-          cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
-          cp build/wasm/ui.wasm ios/VisionWorker/Resources/ui.wasm
 
       - name: Restore Rust toolchain for device and simulators
         id: rust-cache
@@ -262,6 +236,113 @@ jobs:
             build/jxl/artifact-sha256.json
           key: ${{ steps.jxl-cache.outputs.cache-primary-key }}
 
+      - name: Archive verified codec and toolchain for the Swift job
+        run: |
+          scripts/ci-apple-toolchain.sh > build/jxl/apple-toolchain.txt
+          cp build/jxl-toolchain.txt build/jxl/toolchain.txt
+          tar -czf build/jxl-tested.tar.gz -C build/jxl \
+            VisionWorkerJXL.xcframework host jxl-rust-tests artifact-sha256.json \
+            apple-toolchain.txt toolchain.txt
+
+      - name: Upload tested codec for the Swift job
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionWorker-JXL
+          path: build/jxl-tested.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Report codec cache hit
+        if: always()
+        run: echo 'JXL artifact cache hit=${{ steps.jxl-cache.outputs.cache-hit }}' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload codec diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionWorker-JXL-CI-${{ github.run_attempt }}
+          path: |
+            build/jxl-*.log
+            build/jxl-toolchain.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  build:
+    needs: [validate, wasm, codec]
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create build directory
+        run: mkdir -p build
+
+      - name: Restore Homebrew downloads
+        id: brew-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-tools-v2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install XcodeGen with Homebrew
+        run: |
+          set -euo pipefail
+          if ! brew list --versions xcodegen; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Save Homebrew downloads after installation
+        if: steps.brew-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ steps.brew-cache.outputs.cache-primary-key }}
+
+      - name: Validate Swift syntax and plist
+        run: |
+          set -euo pipefail
+          xcrun swiftc -frontend -parse $(find ios/VisionWorker -name '*.swift' -print | sort)
+          plutil -lint ios/VisionWorker/Resources/Info.plist
+
+      - name: Download tested Wasm modules
+        uses: actions/download-artifact@v4
+        with:
+          name: VisionWorker-Wasm
+          path: build/wasm
+
+      - name: Install Wasm modules in app resources
+        run: |
+          cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
+          cp build/wasm/ui.wasm ios/VisionWorker/Resources/ui.wasm
+
+      - name: Download verified Rust JXL archive
+        uses: actions/download-artifact@v4
+        with:
+          name: VisionWorker-JXL
+          path: build
+
+      - name: Verify codec toolchain, integrity and host tests after transfer
+        run: |
+          mkdir -p build/jxl
+          tar -xzf build/jxl-tested.tar.gz -C build/jxl
+          chmod +x build/jxl/jxl-rust-tests
+          scripts/ci-apple-toolchain.sh > build/current-apple-toolchain.txt
+          diff -u build/jxl/apple-toolchain.txt build/current-apple-toolchain.txt
+          cp build/jxl/toolchain.txt build/jxl-toolchain.txt
+          scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl" --verify-only 2>&1 | tee build/jxl-transfer-verify.log
+
       - name: Set up Python for measured Core ML test fixtures
         uses: actions/setup-python@v5
         with:
@@ -298,7 +379,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ios/VisionWorker/Tests/Fixtures
-          key: coreml-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-py311-${{ steps.jxl-toolchain.outputs.digest }}-${{ hashFiles('scripts/requirements-ci-coreml.txt', 'tools/generate_*_test_fixture.py', 'tools/convert_models_coreml.py', 'tools/convert_yolo_coreml.py', 'tools/coreml_bridge.py') }}
+          key: coreml-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-py311-${{ needs.codec.outputs.toolchain }}-${{ hashFiles('scripts/requirements-ci-coreml.txt', 'tools/generate_*_test_fixture.py', 'tools/convert_models_coreml.py', 'tools/convert_yolo_coreml.py', 'tools/coreml_bridge.py') }}
 
       - name: Generate embedding fixtures and verify against ONNX Runtime
         if: steps.fixture-cache.outputs.cache-hit != 'true'
@@ -325,9 +406,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/SourcePackages
-          key: spm-sources-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.jxl-toolchain.outputs.digest }}-${{ hashFiles('ios/VisionWorker/project.yml') }}
+          key: spm-sources-v2-${{ runner.os }}-${{ runner.arch }}-${{ needs.codec.outputs.toolchain }}-${{ hashFiles('ios/VisionWorker/project.yml') }}
           restore-keys: |
-            spm-sources-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.jxl-toolchain.outputs.digest }}-
+            spm-sources-v2-${{ runner.os }}-${{ runner.arch }}-${{ needs.codec.outputs.toolchain }}-
 
       - name: Resolve SwiftPM dependencies before compilation
         run: |
@@ -344,6 +425,7 @@ jobs:
           key: ${{ steps.spm-cache.outputs.cache-primary-key }}
 
       - name: Select and boot an iPhone simulator
+        timeout-minutes: 8
         run: |
           SIMULATOR_ID=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -381,9 +463,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             test-without-building 2>&1 | tee build/xctest.log
 
-      - name: Require all 109 XCTests with zero failures
+      - name: Require all 117 XCTests with zero failures
         run: |
-          python3 -c 'import re,sys; counts=[int(n) for n in re.findall(r"Executed (\d+) tests, with 0 failures", open(sys.argv[1]).read())]; assert counts and max(counts) >= 109, counts; print(f"XCTest gate: {max(counts)} tests, zero failures")' build/xctest.log
+          python3 -c 'import re,sys; counts=[int(n) for n in re.findall(r"Executed (\d+) tests, with 0 failures", open(sys.argv[1]).read())]; assert counts and max(counts) >= 117, counts; print(f"XCTest gate: {max(counts)} tests, zero failures")' build/xctest.log
 
       - name: Build Release for iPhone without signing
         run: |
@@ -428,9 +510,7 @@ jobs:
           {
             echo '## Preparation cache hits'
             echo 'Homebrew: ${{ steps.brew-cache.outputs.cache-hit }}'
-            echo 'Rust: ${{ steps.rust-cache.outputs.cache-hit }}'
-            echo 'Cargo sources: ${{ steps.cargo-cache.outputs.cache-hit }}'
-            echo 'JXL artifacts: ${{ steps.jxl-cache.outputs.cache-hit }}'
+            echo 'JXL: verified artifact from codec job'
             echo 'Python downloads: ${{ steps.pip-cache.outputs.cache-hit }}'
             echo 'Core ML test fixtures: ${{ steps.fixture-cache.outputs.cache-hit }}'
             echo 'SwiftPM sources: ${{ steps.spm-cache.outputs.cache-hit }}'
