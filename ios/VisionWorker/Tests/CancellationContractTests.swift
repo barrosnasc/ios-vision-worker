@@ -70,6 +70,9 @@ final class CancellationContractTests: XCTestCase {
         XCTAssertEqual(try json(active)["status"] as? String, "canceled")
         XCTAssertEqual(try json(active)["state"] as? String, "cancelling")
         XCTAssertEqual(try json(active)["capacity_released"] as? Bool, false)
+        let cancellingSnapshot = await worker.snapshot()
+        XCTAssertEqual(cancellingSnapshot.cancellationRequests, 2)
+        XCTAssertEqual(cancellingSnapshot.cancelledJobs, 1)
         let again = await cancel(worker, id: ids[0])
         XCTAssertEqual(again.status, 202)
         let beforeExit = await pipeline.started

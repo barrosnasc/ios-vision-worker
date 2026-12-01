@@ -19,7 +19,7 @@ struct VisionWorkerApp: App {
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                    appState.releaseModels()
+                    appState.memoryWarning()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
                     appState.restoreDisplay()

@@ -25,7 +25,29 @@ struct SlotAccess: Codable, Sendable, Equatable {
     var fallbackCPU: Bool = false
 }
 
+struct SlotMetrics: Codable, Sendable {
+    private(set) var switches = 0
+    private(set) var coldLoads = 0
+    private(set) var consecutiveSwitches = 0
+    private(set) var lastColdLoadMS: Double?
+    private var previousModel: String?
+    var thrashing: Bool { consecutiveSwitches >= 4 }
+    enum CodingKeys: String, CodingKey {
+        case switches, coldLoads = "cold_loads", consecutiveSwitches = "consecutive_switches"
+        case lastColdLoadMS = "last_cold_load_ms", previousModel = "previous_model"
+    }
+    mutating func loaded(model: String, milliseconds: Double) {
+        coldLoads += 1
+        if let previousModel, previousModel != model { switches += 1; consecutiveSwitches += 1 }
+        else { consecutiveSwitches = 0 }
+        previousModel = model
+        lastColdLoadMS = milliseconds
+    }
+    mutating func reused() { consecutiveSwitches = 0 }
+}
+
 struct ModelObservation: Codable, Sendable {
+    var slotMetrics = SlotMetrics()
     var activeModel: String? = nil
     var phase: ExecutionPhase = .idle
     var requestedModel: String? = nil
@@ -34,6 +56,7 @@ struct ModelObservation: Codable, Sendable {
     var modelStatus: String? = nil
     var computeUnits: String? = nil
     enum CodingKeys: String, CodingKey {
+        case slotMetrics = "slot_metrics"
         case coremlVerified = "coreml_verified", modelStatus = "model_status", computeUnits = "compute_units"
         case activeModel = "active_model", phase, requestedModel = "requested_model", lastSlotAccess = "last_slot_access"
     }

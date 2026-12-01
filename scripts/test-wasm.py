@@ -51,6 +51,24 @@ def fixture():
 
 
 class WasmContracts(unittest.TestCase):
+    def test_host_oled_additions_remain_compatible_with_existing_hud(self):
+        payload = fixture()
+        payload['model_observation'] = {'slot_metrics': {
+            'switches': 4, 'cold_loads': 5, 'last_cold_load_ms': 12.5}}
+        payload['cancellation_requests'] = 2
+        payload['yolo_models'] = [{'role': 'yolo11n', 'installed': True,
+                                   'coreml_verified': False, 'class_names': ['car']}]
+        # Sleep, images, preferences and catalogue are host UI. Old modules may
+        # ignore additive metadata; they must still render every normal panel.
+        for page in ['overview', 'queue', 'accesses', 'metadata', 'usage', 'network']:
+            payload['ui_page'] = page
+            for sleep in [False, True]:
+                payload['sleep_mode'] = sleep
+                result = invoke('ui', 'render_ui', payload)
+                self.assertLessEqual(len(result.get('sections', [])), 4)
+                self.assertLessEqual(sum(len(s.get('rows', [])) for s in result.get('sections', [])), 8)
+
+
     def test_analysis_all_exif_orientations_and_determinism(self):
         for orientation in range(1, 9):
             image = {'width': 4000, 'height': 3000, 'frame_count': 1, 'orientation': orientation}

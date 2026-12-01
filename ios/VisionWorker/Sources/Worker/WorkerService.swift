@@ -18,6 +18,7 @@ struct WorkerSnapshot: Codable, Sendable {
     var latencySamples: Int = 0
     var usageSeries: [UsagePoint] = []
     var modelObservation: ModelObservation = ModelObservation()
+    var cancellationRequests: Int = 0
     var cancelledJobs: Int = 0
     var rejectedJobs: Int = 0
     var estimateProfile: String? = nil
@@ -34,6 +35,7 @@ struct WorkerSnapshot: Codable, Sendable {
         try container.encode(supportsCancel, forKey: .supportsCancel)
         try container.encode(thumbnailsGenerated, forKey: .thumbnailsGenerated)
         try container.encode(modelObservation, forKey: .modelObservation)
+        try container.encode(cancellationRequests, forKey: .cancellationRequests)
         try container.encode(cancelledJobs, forKey: .cancelledJobs)
         try container.encode(rejectedJobs, forKey: .rejectedJobs)
         try container.encodeIfPresent(estimateProfile, forKey: .estimateProfile)
@@ -200,6 +202,7 @@ actor WorkerService {
         let continuation: CheckedContinuation<JobResponse, Error>
     }
 
+    nonisolated let previews = PreviewBuffer()
     private let pipeline: any ImagePipeline
     private let cache: any ModelCache
     private let sampleResources: @Sendable () -> ResourceSample
@@ -285,7 +288,7 @@ actor WorkerService {
             completedJobs: completedJobs, failedJobs: failedJobs, estimatedMS: lastEstimate?.estimatedMS,
             confidence: lastEstimate?.confidence, jobs: jobs, recentAccesses: recentAccesses,
             avgMS: telemetry.avgMS, latencySamples: telemetry.latencySamples, usageSeries: telemetry.points,
-            modelObservation: observation, cancelledJobs: cancelledJobs, rejectedJobs: rejectedJobs,
+            modelObservation: observation, cancellationRequests: cancelledJobs + (running?.cancelRequested == true ? 1 : 0), cancelledJobs: cancelledJobs, rejectedJobs: rejectedJobs,
             estimateProfile: lastEstimateProfile, supportedSteps: supportedSteps, thumbnailsGenerated: thumbnailsGenerated, yoloModels: catalog
         )
     }
@@ -370,6 +373,7 @@ actor WorkerService {
         recent.append(JobStatus(jobID: job.id, state: state, request: job.request, access: access))
         if recentAccesses.count == maximumRecentJobs { recentAccesses.removeFirst() }
         recentAccesses.append(access)
+        previews.retain(ids: Set(recentAccesses.suffix(8).map(\.jobID)))
         job.continuation.resume(with: result)
     }
 
@@ -474,9 +478,16 @@ actor WorkerService {
                 continue
             }
             let start = DispatchTime.now().uptimeNanoseconds
-            let task = Task { [pipeline, data = job.data, waitMS = job.waitMS, selection = job.selection] in
+            let task = Task.detached(priority: .utility) { [pipeline, previews, id = job.id.uuidString, data = job.data, waitMS = job.waitMS, selection = job.selection] in
                 try Task.checkCancellation()
-                return try await pipeline.execute(imageData: data, waitMS: waitMS, selection: selection)
+                do {
+                    let output = try await pipeline.execute(imageData: data, waitMS: waitMS, selection: selection)
+                    if !Task.isCancelled { previews.capture(data, id: id, detections: output.inference?.detections ?? [], modelRole: output.inference?.modelRole) }
+                    return output
+                } catch {
+                    if !Task.isCancelled { previews.capture(data, id: id) }
+                    throw error
+                }
             }
             telemetry.setBusy(true, now: start)
             running = (job.id, job.request, Self.milliseconds(start - job.submittedAt), task, false)
@@ -488,6 +499,7 @@ actor WorkerService {
             let cancelled = task.isCancelled || running?.cancelRequested == true
             running = nil
             if cancelled {
+                previews.remove(id: job.id.uuidString)
                 let trace: JobAccessTrace
                 switch result {
                 case .success(let output):

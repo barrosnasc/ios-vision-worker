@@ -135,11 +135,18 @@ semana**. Este projeto usa um bundle ID e nenhuma extensão. Renove antes dos
 Deixe o app aberto em primeiro plano, na mesma LAN do computador. A tela mostra
 versão do app, IPv4 local, porta, estado, temperatura, memória disponível, contadores e o estado do job ativo (ou “nenhum”). O botão discreto “Cancelar job” sinaliza o cancelamento cooperativo. O app
 mantém o brilho configurado no iOS ao abrir ou voltar ao primeiro plano
-(`isSleepMode = false`). O botão **Sleep**, sempre disponível tanto no layout
-nativo quanto no `ui.wasm`, salva o brilho atual, aplica o teto de **12%**
-(sem aumentar um brilho que já esteja abaixo dele) e ativa o deslocamento
-suave de pixels a cada **30 segundos**. **Acordar** restaura o brilho salvo e
-desativa o deslocamento. O Sleep só altera a apresentação; o worker continua
+(`isSleepMode = false`). O botão **Sleep**, disponível nos layouts nativo e Wasm,
+salva o brilho atual e aplica o teto de **12%**, sem aumentar brilho menor.
+Após **120 segundos sem interação**, com o HTTP ativo e a cena ativa, o app
+entra em Sleep automaticamente. Toques, cliques e rolagens reiniciam o prazo;
+requisições HTTP não contam como interação. O Sleep oculta toda a navegação,
+cabeçalho e rodapé e move um único bloco de estado sobre preto puro, dentro da
+Safe Area. O bloco mostra atividade/job, slot, fila e jobs concluídos.
+**Tocar em qualquer lugar** acorda imediatamente e restaura o brilho salvo.
+Em **Rede → Preferências do app**, a velocidade pode ser ajustada entre 5 e
+80 pt/s (padrão **22 pt/s**, persistido). Com Movimento Reduzido do iOS, o bloco
+muda discretamente de posição a cada 30 s, sem animação contínua.
+O Sleep só altera a apresentação; o worker continua
 atendendo normalmente. O bloqueio automático fica desativado enquanto o HTTP
 estiver pronto e a cena ativa, independentemente do Sleep.
 Ao perder o primeiro plano, o app sai do Sleep e restaura o brilho/bloqueio
@@ -726,9 +733,9 @@ longo ainda em execução pode ocupar a FIFO sem produzir amostra de latência.
 
 Fontes operacionais usam os estilos body/callout e respeitam Dynamic Type; os
 controles têm alvos de pelo menos 44 pt. Fundo preto, margens de 18 pt e safe area
-preservada. Sleep/Acordar/cancelamento ficam fora da rolagem e do pixel shift;
-apenas o conteúdo informativo se desloca. Sleep/brilho/idle timer continuam no
-host. O renderer aceita oito linhas/quatro seções e entrada de 16 KiB. Se o
+preservada. Na tela normal, Sleep/cancelamento ficam fora da rolagem. Em Sleep,
+todo o bloco informativo se move e os controles fixos ficam ocultos; o toque global
+acorda. Sleep/brilho/idle timer continuam no host. O renderer aceita oito linhas/quatro seções e entrada de 16 KiB. Se o
 snapshot crescer, detalhes redundantes de acessos não selecionados são omitidos
 somente no JSON Wasm; os oito resumos, detalhes selecionados e dados nativos
 permanecem disponíveis. Excesso restante usa fallback com motivo explícito.
@@ -796,8 +803,8 @@ rustc --edition=2021 --target wasm32-unknown-unknown --crate-type=cdylib \
 
 Copie `ui.wasm` para **Arquivos → No Meu iPhone → Vision Worker** para substituir o módulo do bundle. O exemplo
 usa allocator próprio, não importa WASI, e usa os campos de estado recebidos.
-O teto de brilho em 12% e o pixel shift de 30 segundos são ativados manualmente
-pelo **Sleep**; Sleep e idle timer permanecem sob controle do app.
+O teto de brilho em 12% e a proteção completa em movimento são ativados pelo
+**Sleep** ou após 120 s de inatividade; Sleep e idle timer permanecem no host.
 Instale apenas módulos confiáveis: WasmKit limita tamanho e
 memória, mas não interrompe um módulo que entre em loop infinito.
 
@@ -1106,3 +1113,43 @@ levou 9 min 34 s; o [run com restore](https://github.com/barrosnasc/ios-vision-w
 levou 8 s identificando a toolchain, 4 s restaurando e 2 s verificando/testando
 (total de 14 s para esse caminho). Ambos os runs novos passaram os 100 XCTests e
 Release. O ganho é de cache quente; mudanças nos insumos continuam exigindo build.
+
+## Previews OLED e observação do slot
+
+Em **Rede → Preferências do app**, ative **Preview de imagens em RAM**
+(desativado por padrão). A preferência persiste em UserDefaults; as imagens e
+caixas não. O buffer retém no máximo oito miniaturas dos oito acessos recentes,
+orientadas pelo EXIF, de até **256 × 256 px RGBA8** (até ~2 MiB de pixels no total).
+A geração ocorre fora da main thread, sem gravação de imagem em disco. Não é
+retroativa: ative antes de enviar novos jobs. Falhas com imagem decodificável
+também podem ter preview; cancelamentos não produzem novas miniaturas.
+Desativar a opção ou receber aviso de memória limpa o buffer imediatamente e
+invalida capturas em andamento. O histórico textual de 64 acessos continua
+independente e nunca armazena os bytes da imagem.
+
+**Acessos** mostra miniaturas junto aos resumos; **Dados** amplia a miniatura
+selecionada. Para YOLO há o toggle **Caixas YOLO: on/off**, com coordenadas
+normalizadas da imagem orientada. A ampliação usa a miniatura, sem reter a foto
+original. Estes controles, o catálogo e o Sleep pertencem ao host SwiftUI,
+funcionando com `ui.wasm` e com fallback nativo.
+
+**Rede** lista `vehicle_full`, `plate_full3` e `yolo11n`, instalação, resumo de
+classes, `coreml_verified` e destaque do modelo realmente carregado.
+**Resumo/Uso** mostram cargas frias, trocas de identidade e duração da última
+carga bem-sucedida (incluindo compilação, quando necessária). Reutilização não
+conta como carga fria; recarga do mesmo modelo conta como carga, sem troca de
+identidade. Quatro trocas seguidas sem reutilização exibem aviso de possível
+thrashing. As métricas da sessão ficam em `/health` →
+`model_observation.slot_metrics`: `switches`, `cold_loads`,
+`consecutive_switches`, `last_cold_load_ms`. O slot continua único e é liberado
+antes de carregar outro modelo; o teto de planejamento continua ~4,5 GB.
+
+`active_model` permanece JSON **null** enquanto vazio. O campo aditivo
+`cancellation_requests` conta cancelamentos finalizados mais o ativo com
+cancelamento solicitado; `cancelled_jobs` conta somente finalizados. A solicitação
+não libera o slot/FIFO até o pipeline sair. A ação nativa atualiza seu snapshot
+assim que o worker confirma a solicitação.
+
+A suíte contém **109 XCTests** (os 100 anteriores e nove novos); o gate do CI
+exige pelo menos 109 testes sem falhas, seguido do build Release iOS 18.0 sem
+assinatura. Parsing Swift no Linux não comprova typecheck, XCTest ou build iOS.

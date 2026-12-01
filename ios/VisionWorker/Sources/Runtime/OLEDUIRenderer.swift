@@ -105,6 +105,8 @@ struct OLEDUIInput: Codable, Sendable {
 
     var modelObservation: ModelObservation = ModelObservation()
     var thumbnailsGenerated: Int = 0
+    var yoloModels: [YOLOModelStatus] = []
+    var cancellationRequests: Int = 0
     var cancelledJobs: Int = 0
     var rejectedJobs: Int = 0
     var estimateProfile: String? = nil
@@ -114,6 +116,7 @@ struct OLEDUIInput: Codable, Sendable {
     var hudReason: String = ""
 
     enum CodingKeys: String, CodingKey {
+        case yoloModels = "yolo_models", cancellationRequests = "cancellation_requests"
         case thumbnailsGenerated = "thumbnails_generated"
         case modelObservation = "model_observation", cancelledJobs = "cancelled_jobs", rejectedJobs = "rejected_jobs"
         case estimateProfile = "estimate_profile", latestAccess = "latest_access"
@@ -134,6 +137,8 @@ struct OLEDUIInput: Codable, Sendable {
     init(snapshot: WorkerSnapshot, ipv4: String, port: UInt16, listenerState: String, sleepMode: Bool = false,
          appVersion: String = "—", serverMessage: String = "—", page: OLEDPage = .overview, accessPage: Int = 0,
          accessWindow: [JobAccessTrace]? = nil, diagnostics: HUDDiagnostics = HUDDiagnostics()) {
+        yoloModels = snapshot.yoloModels
+        cancellationRequests = snapshot.cancellationRequests
         thumbnailsGenerated = snapshot.thumbnailsGenerated
         modelObservation = snapshot.modelObservation
         cancelledJobs = snapshot.cancelledJobs; rejectedJobs = snapshot.rejectedJobs
