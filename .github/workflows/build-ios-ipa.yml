@@ -13,12 +13,95 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  validate:
+    name: Validate configuration and Swift syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: scripts/requirements-validation.txt
+      - name: Install validators
+        run: python -m pip install -r scripts/requirements-validation.txt
+      - name: Validate YAML, Swift, plist and synchronized versions
+        run: python scripts/validate.py
+
+  wasm:
+    name: Build and test Wasm on Linux
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: scripts/requirements-ci-wasm.txt
+      - name: Install Wasmtime for ABI tests
+        run: python -m pip install -r scripts/requirements-ci-wasm.txt
+      - name: Restore Rust Wasm toolchain
+        id: rust-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.rustup/toolchains/1.96.0-*
+          key: rust-wasm-v1-${{ runner.os }}-${{ runner.arch }}-1.96.0
+      - name: Install pinned Rust and Wasm target
+        run: |
+          if ! rustup run 1.96.0 rustc --version; then
+            rustup toolchain install 1.96.0 --profile minimal
+          fi
+          rustup override set 1.96.0
+          rustup target add wasm32-unknown-unknown
+      - name: Save installed Wasm toolchain
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.rustup/toolchains/1.96.0-*
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Restore Wasm Cargo intermediates
+        id: wasm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/wasm/target
+          key: wasm-target-v1-${{ runner.os }}-${{ runner.arch }}-rust196-${{ hashFiles('ios/VisionWorker/Examples/**', 'scripts/build-wasm.sh') }}
+          restore-keys: |
+            wasm-target-v1-${{ runner.os }}-${{ runner.arch }}-rust196-
+      - name: Build release modules and run Rust tests
+        run: scripts/build-wasm.sh "$GITHUB_WORKSPACE/build/wasm"
+      - name: Test real Wasm ABI, bounds and backward compatibility
+        run: python scripts/test-wasm.py build/wasm
+      - name: Save tested Wasm intermediates
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/wasm/target
+          key: ${{ steps.wasm-cache.outputs.cache-primary-key }}
+      - name: Upload tested Wasm modules for the app build
+        uses: actions/upload-artifact@v4
+        with:
+          name: VisionWorker-Wasm
+          path: |
+            build/wasm/analyze.wasm
+            build/wasm/ui.wasm
+          if-no-files-found: error
+          retention-days: 14
+
   build:
+    needs: [validate, wasm]
     runs-on: macos-15
     timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
     defaults:
       run:
         shell: bash
@@ -26,24 +109,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache Homebrew downloads
-        uses: actions/cache@v4
+      - name: Create build directory
+        run: mkdir -p build
+
+      - name: Restore Homebrew downloads
+        id: brew-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/Library/Caches/Homebrew
-          key: brew-xcodegen-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/VisionWorker/project.yml') }}
-          restore-keys: |
-            brew-xcodegen-v1-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Cache SwiftPM packages and Xcode DerivedData
-        uses: actions/cache@v4
-        with:
-          path: |
-            build/SourcePackages
-            build/TestDerivedData
-            build/DerivedData
-          key: ios-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/VisionWorker/project.yml', 'ios/VisionWorker/Sources/**/*.swift', 'ios/VisionWorker/Tests/**/*.swift', 'ios/VisionWorker/Resources/Info.plist') }}
-          restore-keys: |
-            ios-build-v1-${{ runner.os }}-${{ runner.arch }}-
+          key: brew-tools-v2-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install XcodeGen with Homebrew
         run: |
@@ -55,25 +129,67 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
+      - name: Ensure CMake for bundled static libjxl
+        run: |
+          if ! command -v cmake >/dev/null; then brew install cmake; fi
+          cmake --version
+
+      - name: Save Homebrew downloads after installation
+        if: steps.brew-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ steps.brew-cache.outputs.cache-primary-key }}
+
       - name: Validate Swift syntax and plist
         run: |
           set -euo pipefail
           xcrun swiftc -frontend -parse $(find ios/VisionWorker -name '*.swift' -print | sort)
           plutil -lint ios/VisionWorker/Resources/Info.plist
 
-      - name: Build and test dependency-free Wasm examples
+      - name: Download tested Wasm modules
+        uses: actions/download-artifact@v4
+        with:
+          name: VisionWorker-Wasm
+          path: build/wasm
+
+      - name: Install Wasm modules in app resources
         run: |
-          set -euo pipefail
-          rustup toolchain install 1.96.0 --profile minimal --target wasm32-unknown-unknown
-          rustup override set 1.96.0
-          scripts/build-wasm.sh "$GITHUB_WORKSPACE/build/wasm"
           cp build/wasm/analyze.wasm ios/VisionWorker/Resources/analyze.wasm
           cp build/wasm/ui.wasm ios/VisionWorker/Resources/ui.wasm
 
-      - name: Ensure CMake for bundled static libjxl
+      - name: Restore Rust toolchain for device and simulators
+        id: rust-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.rustup/toolchains/1.96.0-*
+          key: rust-ios-v1-${{ runner.os }}-${{ runner.arch }}-1.96.0-device-universal-sim
+
+      - name: Set up pinned Rust toolchain
         run: |
-          if ! command -v cmake >/dev/null; then brew install cmake; fi
-          cmake --version
+          if ! rustup run 1.96.0 rustc --version; then
+            rustup toolchain install 1.96.0 --profile minimal
+          fi
+          rustup override set 1.96.0
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+
+      - name: Save Rust toolchain after installation
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.rustup/toolchains/1.96.0-*
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+      - name: Restore Cargo source downloads
+        id: cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-sources-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/VisionWorker/JXLEncoder/Cargo.lock') }}
+          restore-keys: |
+            cargo-sources-v1-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Identify codec toolchain and SDKs
         id: jxl-toolchain
@@ -109,16 +225,21 @@ jobs:
             build/jxl/artifact-sha256.json
           key: jxl-artifacts-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.jxl-toolchain.outputs.digest }}-${{ hashFiles('scripts/build-jxl.sh', 'scripts/jxl-cache.py', 'scripts/jxl-ios.cmake', 'scripts/test-jxl-ffi.c', 'ios/VisionWorker/JXLEncoder/**') }}
 
-      - name: Build or verify static Rust JXL encoder for iPhone and simulator
-        run: |
-          set -euo pipefail
-          START=$SECONDS
-          if [[ "${{ steps.jxl-cache.outputs.cache-hit }}" == true ]]; then
-            scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl" --verify-only
-          else
-            scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl"
-          fi
-          echo "JXL cache_hit=${{ steps.jxl-cache.outputs.cache-hit }} build_or_verify_seconds=$((SECONDS - START))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build static Rust JXL encoder on cache miss
+        if: steps.jxl-cache.outputs.cache-hit != 'true'
+        run: scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl" 2>&1 | tee build/jxl-build.log
+
+      - name: Verify cached JXL checksums, slices and Rust/C ABI tests
+        run: scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl" --verify-only 2>&1 | tee build/jxl-verify.log
+
+      - name: Save Cargo downloads after codec checks
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       # Save immediately after Rust/C ABI tests, even if a later Swift check
       # fails. Every restore rechecks hashes, slices and both host test suites.
@@ -138,19 +259,84 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Generate and verify test-only Core ML model against ONNX Runtime
-        run: |
-          python -m pip install coremltools==8.3.0 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.1.0
-          python tools/test_coreml_tools.py
-          python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
-          python tools/generate_yolo_test_fixture.py ios/VisionWorker/Tests/Fixtures
+      - name: Locate pip download cache
+        id: pip-directory
+        run: echo "path=$(python -m pip cache dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Python package downloads
+        id: pip-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pip-directory.outputs.path }}
+          key: pip-coreml-v1-${{ runner.os }}-${{ runner.arch }}-py311-${{ hashFiles('scripts/requirements-ci-coreml.txt') }}
+          restore-keys: |
+            pip-coreml-v1-${{ runner.os }}-${{ runner.arch }}-py311-
+
+      - name: Install pinned Core ML test dependencies
+        run: python -m pip install -r scripts/requirements-ci-coreml.txt
+
+      - name: Save Python downloads after installation
+        if: steps.pip-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.pip-directory.outputs.path }}
+          key: ${{ steps.pip-cache.outputs.cache-primary-key }}
+
+      - name: Test Python preprocessing and parity contracts
+        run: python tools/test_coreml_tools.py
+
+      - name: Restore verified test-only Core ML fixtures
+        id: fixture-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ios/VisionWorker/Tests/Fixtures
+          key: coreml-fixtures-v1-${{ runner.os }}-${{ runner.arch }}-py311-${{ steps.jxl-toolchain.outputs.digest }}-${{ hashFiles('scripts/requirements-ci-coreml.txt', 'tools/generate_*_test_fixture.py', 'tools/convert_models_coreml.py', 'tools/convert_yolo_coreml.py', 'tools/coreml_bridge.py') }}
+
+      - name: Generate embedding fixtures and verify against ONNX Runtime
+        if: steps.fixture-cache.outputs.cache-hit != 'true'
+        run: python tools/generate_coreml_test_fixture.py ios/VisionWorker/Tests/Fixtures
+
+      - name: Generate YOLO fixtures and verify Core ML predictions
+        if: steps.fixture-cache.outputs.cache-hit != 'true'
+        run: python tools/generate_yolo_test_fixture.py ios/VisionWorker/Tests/Fixtures
+
+      - name: Save verified test-only fixtures before building app
+        if: steps.fixture-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ios/VisionWorker/Tests/Fixtures
+          key: ${{ steps.fixture-cache.outputs.cache-primary-key }}
 
       - name: Generate Xcode project
         run: xcodegen generate --spec ios/VisionWorker/project.yml
 
-      - name: Run unit tests on an available iPhone simulator
+      # Source checkouts are portable; SDK-derived PCM/PCH/module caches are not.
+      # Never restore DerivedData, ModuleCache.noindex or SDKStatCaches.noindex.
+      - name: Restore SwiftPM source packages
+        id: spm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/SourcePackages
+          key: spm-sources-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.jxl-toolchain.outputs.digest }}-${{ hashFiles('ios/VisionWorker/project.yml') }}
+          restore-keys: |
+            spm-sources-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.jxl-toolchain.outputs.digest }}-
+
+      - name: Resolve SwiftPM dependencies before compilation
         run: |
-          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project ios/VisionWorker/VisionWorker.xcodeproj \
+            -scheme VisionWorker \
+            -clonedSourcePackagesDirPath build/SourcePackages 2>&1 | tee build/resolve-packages.log
+
+      - name: Save resolved SwiftPM sources before compilation
+        if: steps.spm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/SourcePackages
+          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
+
+      - name: Select and boot an iPhone simulator
+        run: |
           SIMULATOR_ID=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
           payload = json.load(sys.stdin)
@@ -158,17 +344,37 @@ jobs:
                      for runtime, devices in payload["devices"].items() if ".iOS-" in runtime
                      for device in devices
                      if device.get("isAvailable") and device["name"].startswith("iPhone")))')
+          echo "SIMULATOR_ID=$SIMULATOR_ID" >> "$GITHUB_ENV"
+          # bootstatus -b boots a shut-down device and waits until it is usable.
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+
+      - name: Build app and XCTest bundle for simulator
+        run: |
           xcodebuild \
             -project ios/VisionWorker/VisionWorker.xcodeproj \
-            -scheme VisionWorker \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -scheme VisionWorker -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID,arch=$(uname -m)" \
             -derivedDataPath build/TestDerivedData \
             -clonedSourcePackagesDirPath build/SourcePackages \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            test | tee build/xctest.log
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build-for-testing 2>&1 | tee build/build-for-testing.log
+
+      - name: Run all XCTests without recompiling
+        run: |
+          xcodebuild \
+            -project ios/VisionWorker/VisionWorker.xcodeproj \
+            -scheme VisionWorker -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID,arch=$(uname -m)" \
+            -derivedDataPath build/TestDerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -disableAutomaticPackageResolution \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            test-without-building 2>&1 | tee build/xctest.log
+
+      - name: Require all 109 XCTests with zero failures
+        run: |
           python3 -c 'import re,sys; counts=[int(n) for n in re.findall(r"Executed (\d+) tests, with 0 failures", open(sys.argv[1]).read())]; assert counts and max(counts) >= 109, counts; print(f"XCTest gate: {max(counts)} tests, zero failures")' build/xctest.log
 
       - name: Build Release for iPhone without signing
@@ -182,10 +388,11 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
             -clonedSourcePackagesDirPath build/SourcePackages \
+            -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build
+            build 2>&1 | tee build/release-build.log
 
       - name: Package unsigned IPA
         run: |
@@ -207,12 +414,32 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Wasm modules
+      - name: Report cache hits and toolchain
+        if: always()
+        run: |
+          {
+            echo '## Preparation cache hits'
+            echo 'Homebrew: ${{ steps.brew-cache.outputs.cache-hit }}'
+            echo 'Rust: ${{ steps.rust-cache.outputs.cache-hit }}'
+            echo 'Cargo sources: ${{ steps.cargo-cache.outputs.cache-hit }}'
+            echo 'JXL artifacts: ${{ steps.jxl-cache.outputs.cache-hit }}'
+            echo 'Python downloads: ${{ steps.pip-cache.outputs.cache-hit }}'
+            echo 'Core ML test fixtures: ${{ steps.fixture-cache.outputs.cache-hit }}'
+            echo 'SwiftPM sources: ${{ steps.spm-cache.outputs.cache-hit }}'
+            echo 'DerivedData: fresh for every run (not cached)'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs and XCTest results even on failure
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: VisionWorker-Wasm
+          name: VisionWorker-CI-${{ github.run_attempt }}
           path: |
-            build/wasm/analyze.wasm
-            build/wasm/ui.wasm
-          if-no-files-found: error
+            build/*.log
+            build/jxl-toolchain.txt
+            build/TestResults.xcresult
+            build/TestDerivedData/Logs
+            build/DerivedData/Logs
+            ios/VisionWorker/VisionWorker.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          if-no-files-found: warn
           retention-days: 14

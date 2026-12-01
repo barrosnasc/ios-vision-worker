@@ -51,10 +51,13 @@ scripts/validate.py               validação de sintaxe/configuração no Linux
 1. Publique estes arquivos em um repositório GitHub, na branch `main`, com Actions
    habilitado. Um push para `main` inicia o workflow; também é possível usar
    **Actions → Build unsigned iOS IPA → Run workflow**.
-2. O runner `macos-15` instala XcodeGen via Homebrew com cache dos downloads,
-   compila/testa os exemplos Rust, inclui `analyze.wasm` no bundle, valida
-   Swift/plist, gera o projeto, executa testes em um simulador iPhone e
-   compila `VisionWorker` em Release para `generic/platform=iOS` sem assinatura.
+2. O job `validate` no Ubuntu valida YAML, plist, versões e sintaxe Swift.
+   O job `wasm` compila/testa Rust e verifica a ABI dos binários com Wasmtime,
+   publicando `VisionWorker-Wasm`. Depois, um único runner `macos-15` prepara
+   o codec e os modelos sintéticos de teste, resolve SwiftPM, inicia o simulador,
+   compila com `build-for-testing` e executa com `test-without-building`.
+   O gate exige os 109 XCTests sem falhas antes do Release para
+   `generic/platform=iOS`, com deployment target iOS 18.0, sem assinatura.
 3. Baixe o artefato **VisionWorker-unsigned** da execução concluída. Extraia o ZIP
    do artefato: dentro dele estará **VisionWorker-unsigned.ipa**, cujo conteúdo é
    `Payload/VisionWorker.app`. O IPA não é instalável diretamente sem assinatura.
@@ -1155,3 +1158,32 @@ assim que o worker confirma a solicitação.
 A suíte contém **109 XCTests** (os 100 anteriores e nove novos); o gate do CI
 exige pelo menos 109 testes sem falhas, seguido do build Release iOS 18.0 sem
 assinatura. Parsing Swift no Linux não comprova typecheck, XCTest ou build iOS.
+
+## Pipeline CI: caches e diagnóstico de falhas
+
+O workflow separa validação portátil, Wasm e build Apple em três jobs; o último
+continua em `macos-15`. No job Apple, preparação, resolução de dependências,
+boot do simulador, compilação do XCTest, execução, verificação do total de testes,
+Release e empacotamento aparecem como etapas distintas. A configuração do app
+não adiciona assinatura, secrets nem extensões.
+
+Caches independentes retêm downloads Homebrew, toolchains Rust por OS/arquitetura,
+fontes Cargo, intermediários Wasm, downloads pip, fixtures sintéticas verificadas,
+XCFramework JXL testado e fontes SwiftPM. Chaves de artefatos Apple incluem o
+fingerprint de Xcode/SDK/compiladores e os arquivos que os produzem. As fixtures
+usam chave exata de toolchain, requisitos Python e scripts de geração/paridade;
+mesmo com cache, os testes Python de contrato e os 109 XCTests continuam obrigatórios.
+Os caches do job Apple são salvos logo após cada preparação bem-sucedida, antes
+que uma falha de compilação impeça seu reaproveitamento.
+
+**DerivedData não é persistido entre runs.** Em uma falha da versão 0.5.0 (19),
+o cache antigo restaurou `SwiftShims.pcm` com timestamps de outra imagem do SDK,
+causando `module.modulemap has been modified ... mtime changed`. Acrescentar fontes
+a essa chave não resolveria a invalidação por SDK; a pipeline deixa o Xcode gerar
+novos PCM/PCH, ModuleCache e SDKStatCaches em cada runner. Debug/teste e Release
+usam diretórios distintos dentro da mesma execução.
+
+O artefato `VisionWorker-CI-<tentativa>` é enviado com `always()`, incluindo logs
+de resolução, codec, compilação, XCTest/Release e o `.xcresult` quando produzido.
+O resumo da execução informa hits de cada cache. Os módulos Wasm permanecem
+baixáveis mesmo se o job Apple falhar; o IPA só é publicado depois de todos os gates.

@@ -68,9 +68,24 @@ def validate_config() -> None:
     assert workflow["on"]["push"]["branches"] == ["main"]
     assert "workflow_dispatch" in workflow["on"]
     assert workflow["jobs"]["build"]["runs-on"] == "macos-15"
-    for step in workflow["jobs"]["build"]["steps"]:
-        if "run" in step:
-            subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+    jobs = workflow["jobs"]
+    assert jobs["validate"]["runs-on"] == jobs["wasm"]["runs-on"] == "ubuntu-24.04"
+    assert jobs["wasm"]["needs"] == "validate"
+    assert set(jobs["build"]["needs"]) == {"validate", "wasm"}
+    for job in jobs.values():
+        for step in job["steps"]:
+            if "run" in step:
+                subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+            if step.get("uses", "").startswith("actions/cache"):
+                paths = step["with"]["path"]
+                # SDK PCM/PCH files retain mtimes from an earlier runner image.
+                # Never cache the containing DerivedData/module directories.
+                assert not any(name in paths for name in (
+                    "DerivedData", "ModuleCache", "SDKStatCaches"
+                )), f"Unsafe Xcode cache: {paths}"
+    steps = jobs["build"]["steps"]
+    assert any(step.get("if") == "always()" and
+               step.get("uses", "").startswith("actions/upload-artifact") for step in steps)
 
     project = configs["ios/VisionWorker/project.yml"]
     assert project["targets"]["VisionWorker"]["type"] == "application"
