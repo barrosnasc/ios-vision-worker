@@ -270,7 +270,9 @@ jobs:
   build:
     needs: [validate, wasm, codec]
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
-    timeout-minutes: 45
+    # Intel cold simulator boot + Debug tests + Release can exceed 45 minutes,
+    # including the runner's final cleanup after all artifacts are uploaded.
+    timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -425,7 +427,7 @@ jobs:
           key: ${{ steps.spm-cache.outputs.cache-primary-key }}
 
       - name: Select and boot an iPhone simulator
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           SIMULATOR_ID=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys

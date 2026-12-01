@@ -1174,6 +1174,10 @@ boot do simulador, compilação do XCTest, execução, verificação do total de
 Release e empacotamento aparecem como etapas distintas. A configuração do app
 não adiciona assinatura, secrets nem extensões.
 
+O job Apple de build tem limite de 60 minutos, incluindo o encerramento do runner;
+o boot do simulador tem limite próprio de 10 minutos. No fallback Intel, um boot
+frio pode consumir vários minutos, além das compilações Debug e Release.
+
 Caches independentes retêm downloads Homebrew, toolchains Rust por OS/arquitetura,
 fontes Cargo, intermediários Wasm, downloads pip, fixtures sintéticas verificadas,
 XCFramework JXL testado e fontes SwiftPM. Chaves de artefatos Apple incluem o
