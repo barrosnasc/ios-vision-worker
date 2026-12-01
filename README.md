@@ -55,9 +55,11 @@ scripts/validate.py               validação de sintaxe/configuração no Linux
    **Actions → Build unsigned iOS IPA → Run workflow**.
 2. O job `validate` no Ubuntu valida YAML, plist, versões e sintaxe Swift.
    O job `wasm` compila/testa Rust e verifica a ABI dos binários com Wasmtime,
-   publicando `VisionWorker-Wasm`. Depois, um único runner `macos-15` prepara
-   o codec e os modelos sintéticos de teste, resolve SwiftPM, inicia o simulador,
-   compila com `build-for-testing` e executa com `test-without-building`.
+   publicando `VisionWorker-Wasm`. Em paralelo ao Wasm, o job `codec` em
+   `macos-15` prepara e testa Rust/JXL e publica `VisionWorker-JXL`. Depois,
+   o job `build`, em outro runner macOS da mesma arquitetura/toolchain, verifica
+   os artefatos, prepara os modelos sintéticos de teste, resolve SwiftPM, inicia
+   o simulador, compila com `build-for-testing` e executa com `test-without-building`.
    O gate exige os 117 XCTests sem falhas antes do Release para
    `generic/platform=iOS`, com deployment target iOS 18.0, sem assinatura.
 3. Baixe o artefato **VisionWorker-unsigned** da execução concluída. Extraia o ZIP
@@ -1163,12 +1165,11 @@ assinatura. Parsing Swift no Linux não comprova typecheck, XCTest ou build iOS.
 
 ## Pipeline CI: caches e diagnóstico de falhas
 
-O workflow separa validação portátil, Wasm, codec Rust/JXL e build Apple em quatro jobs; o último
-usa `macos-15` por padrão. Em **Run workflow**, a opção `macos_runner` permite
+O workflow separa validação portátil, Wasm, codec Rust/JXL e build Apple em quatro
+jobs. Os dois jobs Apple usam `macos-15` por padrão. Em **Run workflow**, a opção `macos_runner` permite
 escolher `macos-15-intel` quando o pool ARM estiver sem capacidade. Ambos usam
 macOS 15 e geram o mesmo alvo iPhone arm64; caches binários permanecem separados
-por arquitetura/toolchain. O fallback é explícito, sem iniciar dois builds nem
-ocultar uma falha real de teste. No job Apple, preparação, resolução de dependências,
+por arquitetura/toolchain. O fallback é escolhido explicitamente e não oculta falhas de teste. No job Apple, preparação, resolução de dependências,
 boot do simulador, compilação do XCTest, execução, verificação do total de testes,
 Release e empacotamento aparecem como etapas distintas. A configuração do app
 não adiciona assinatura, secrets nem extensões.
