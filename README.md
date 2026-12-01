@@ -1191,3 +1191,14 @@ O artefato `VisionWorker-CI-<tentativa>` é enviado com `always()`, incluindo lo
 de resolução, codec, compilação, XCTest/Release e o `.xcresult` quando produzido.
 O resumo da execução informa hits de cada cache. Os módulos Wasm permanecem
 baixáveis mesmo se o job Apple falhar; o IPA só é publicado depois de todos os gates.
+
+### TODO de CI
+
+- [ ] Extrair a preparação Rust/JXL para um job macOS próprio, com timeout e
+  diagnóstico independentes. Manter a seleção de runner, o cache exato por
+  toolchain/fontes e a execução dos testes Rust/C mesmo em cache hit. Publicar
+  o XCFramework, os testes de host e o manifesto de checksums como artefato;
+  o job Swift deverá baixá-los, restaurar a permissão executável dos testes e
+  verificar a integridade antes de compilar. Preservar o gate dos 109 XCTests
+  e o Release sem assinatura. A pipeline atual já foi validada; esta separação
+  fica como melhoria futura, conforme solicitado após o CI passar.
