@@ -27,8 +27,27 @@ struct WorkerSnapshot: Codable, Sendable {
     var supportsCancel: Bool = true
     var yoloModels: [YOLOModelStatus] = []
 
+    var activeModels: [String] = []
+    var cacheMemoryBudgetMB: Double = Double(ModelBudget.cacheMemoryBudgetBytes) / 1_048_576
+    var supportsWSStream: Bool = true
+    var wsEndpoint: String = "/ws/stream"
+    var wsProtocolVersion: Int = 1
+    var wsMaxFrameBytes: Int = 8_388_608
+
+    enum DiscoveryKeys: String, CodingKey {
+        case activeModels = "active_models", cacheMemoryBudgetMB = "cache_memory_budget_mb"
+        case supportsWSStream = "supports_ws_stream", wsEndpoint = "ws_endpoint"
+        case wsProtocolVersion = "ws_protocol_version", wsMaxFrameBytes = "ws_max_frame_bytes"
+    }
     // O contrato HTTP exige active_model e estimated_ms mesmo quando nulos.
     func encode(to encoder: Encoder) throws {
+        var discovery = encoder.container(keyedBy: DiscoveryKeys.self)
+        try discovery.encode(activeModels, forKey: .activeModels)
+        try discovery.encode(cacheMemoryBudgetMB, forKey: .cacheMemoryBudgetMB)
+        try discovery.encode(supportsWSStream, forKey: .supportsWSStream)
+        try discovery.encode(wsEndpoint, forKey: .wsEndpoint)
+        try discovery.encode(wsProtocolVersion, forKey: .wsProtocolVersion)
+        try discovery.encode(wsMaxFrameBytes, forKey: .wsMaxFrameBytes)
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(yoloModels, forKey: .yoloModels)
         try container.encode(supportedSteps, forKey: .supportedSteps)
@@ -112,6 +131,7 @@ struct JobResponse: Codable, Sendable {
     var modelStatus: String? = nil
     var letterbox: LetterboxGeometry? = nil
     var cacheEvents: [SlotAccess] = []
+    var cascadeDetections: [CascadeDetection]? = nil
 }
 
 struct WorkerRejection: Error, Sendable {
@@ -293,13 +313,15 @@ actor WorkerService {
             confidence: lastEstimate?.confidence, jobs: jobs, recentAccesses: recentAccesses,
             avgMS: telemetry.avgMS, latencySamples: telemetry.latencySamples, usageSeries: telemetry.points,
             modelObservation: observation, cancellationRequests: cancelledJobs + (running?.cancelRequested == true ? 1 : 0), cancelledJobs: cancelledJobs, rejectedJobs: rejectedJobs,
-            estimateProfile: lastEstimateProfile, supportedSteps: supportedSteps, thumbnailsGenerated: thumbnailsGenerated, yoloModels: catalog
+            estimateProfile: lastEstimateProfile, supportedSteps: supportedSteps, thumbnailsGenerated: thumbnailsGenerated, yoloModels: catalog, activeModels: observation.activeModels
         )
     }
 
     func estimate(inputBytes: Int, selection: PipelineSelection = .metadata) -> DurationEstimate {
         estimator.estimate(estimateKey(inputBytes: inputBytes, selection: selection))
     }
+
+    func residentModels() async -> [String] { await cache.activeModels }
 
     func releaseModels() async { await cache.releaseActiveModel() }
 
@@ -558,7 +580,7 @@ actor WorkerService {
                         "postprocess_ms": output.inference?.postprocessMS ?? 0, "total_ms": totalMS],
                     detections: output.inference?.detections, modelRole: output.inference?.modelRole,
                     coremlVerified: output.inference?.coremlVerified, modelStatus: output.inference?.modelStatus,
-                    letterbox: output.inference?.detectionGeometry, cacheEvents: output.inference?.cacheEvents ?? []
+                    letterbox: output.inference?.detectionGeometry, cacheEvents: output.inference?.cacheEvents ?? [], cascadeDetections: output.inference?.cascadeDetections
                 )), trace: accessTrace(job, state: .completed, result: output.wasm.status,
                                       image: output.image, wasm: output.wasm, durationMS: totalMS,
                                       executedModels: output.inference?.executedModels ?? [], summary: output.inference?.summary ?? InferenceSummary(),

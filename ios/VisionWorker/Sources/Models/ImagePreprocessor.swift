@@ -13,6 +13,10 @@ struct RGBImage: Sendable {
 /// Decoder differences (ImageIO/libjpeg) are checked separately by parity fixtures.
 enum ImagePreprocessor {
     static func decode(_ data: Data, metadata: ImageMetadata, draftSize: Int?, shared: RequestImage? = nil) throws -> RGBImage {
+        if metadata.format == "rgb888" {
+            guard data.count == 640 * 640 * 3 else { throw PipelineError.invalidImage }
+            return RGBImage(width: 640, height: 640, pixels: Array(data))
+        }
         guard metadata.width > 0, metadata.height > 0, metadata.width <= 40_000_000 / metadata.height else {
             throw InferenceError(code: "image_too_large", message: "Inferência limitada a 40 megapixels.")
         }

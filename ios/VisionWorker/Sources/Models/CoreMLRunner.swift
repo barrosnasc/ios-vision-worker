@@ -12,7 +12,7 @@ extension ImageInference {
     }
 }
 
-/// MLModel and its single cache slot are confined to this serial queue. Only
+/// MLModels and their residency budget are confined to this serial queue. Only
 /// identity/cancellation generations cross queues, protected by the lock. This
 /// keeps /health and cancellation responsive while prediction is synchronous.
 final class CoreMLRunner: ImageInference, @unchecked Sendable {
@@ -28,6 +28,15 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
     private var slotCompute: DetectionOptions.Compute?
     private var slotFallback = false
     private var manifest: ModelManifest? // queue only
+    private struct Resident {
+        let model: MLModel
+        let artifact: URL?
+        let manifest: ModelManifest
+        let requested: DetectionOptions.Compute
+        let compute: DetectionOptions.Compute
+        let fallback: Bool
+    }
+    private var residents: [String: Resident] = [:] // inference queue only
     private let directory: URL
     private let resources: @Sendable () -> ResourceSample
 
@@ -37,6 +46,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
         self.resources = resources
     }
     var activeModel: String? { get async { lock.withLock { identity } } }
+    var activeModels: [String] { get async { lock.withLock { activity.activeModels } } }
     var observation: ModelObservation {
         get async { lock.withLock { var value = activity; value.activeModel = identity; return value } }
     }
@@ -70,7 +80,30 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
             queue.async { [self] in clear(); continuation.resume() }
         }
     }
+    private func evict(_ roles: [String]) {
+        for role in roles {
+            if let resident = residents.removeValue(forKey: role), let url = resident.artifact {
+                try? FileManager.default.removeItem(at: url)
+            }
+            lock.withLock {
+                activity.evictionEvents.append(SlotAccess(model: role, disposition: .evicted))
+                activity.evictionEvents = Array(activity.evictionEvents.suffix(64))
+            }
+        }
+        lock.withLock { activity.activeModels = residents.keys.sorted() }
+    }
+    private func select(_ role: String) {
+        guard let resident = residents[role] else { return }
+        model = resident.model; compiledArtifact = resident.artifact; manifest = resident.manifest
+        slotRequestedCompute = resident.requested; slotCompute = resident.compute; slotFallback = resident.fallback
+        lock.withLock {
+            identity = role; activity.coremlVerified = resident.manifest.detection?.coremlVerified ?? true
+            activity.modelStatus = resident.manifest.detection?.status ?? "verified"
+            activity.computeUnits = resident.compute.rawValue
+        }
+    }
     private func clear() {
+        evict(Array(residents.keys))
         model = nil
         if let compiledArtifact { try? FileManager.default.removeItem(at: compiledArtifact) }
         compiledArtifact = nil
@@ -137,6 +170,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
         // fail the request explicitly; no fabricated or partially labelled vectors.
         do {
             for role in selection.models { _ = try readManifest(role) }
+            if let cascade = selection.cascadeRole { _ = try readManifest(cascade) }
             for role in selection.models {
                 try autoreleasepool {
                     try check(cancellation, generation: generation)
@@ -144,6 +178,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                     reportActivity(.validating, model: role)
                     let descriptor = try readManifest(role)
                     let previousRole = manifest?.role
+                    select(role)
                     let desired: DetectionOptions.Compute = descriptor.detection == nil ? .all : selection.detectionOptions.compute
                     let changed = manifest?.role != role || slotRequestedCompute != desired ||
                         manifest?.detection?.status != descriptor.detection?.status || manifest?.detection?.classNames != descriptor.detection?.classNames ||
@@ -263,9 +298,24 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
     }
     private func load(_ descriptor: ModelManifest, compute: DetectionOptions.Compute,
                       requested: DetectionOptions.Compute, fallback: Bool = false) throws {
-        // Never return/retain an MLModel outside this queue or overlap old/new slots.
+        // Never return an MLModel outside this queue. Heavy models stay exclusive.
         let loadStart = DispatchTime.now().uptimeNanoseconds
-        clear()
+        // Drop selected references before eviction/loading, including compiled artifacts.
+        if let compiledArtifact, !residents.values.contains(where: { $0.artifact == compiledArtifact }) {
+            try? FileManager.default.removeItem(at: compiledArtifact)
+        }
+        model = nil; manifest = nil; compiledArtifact = nil
+        evict(ModelBudget.evictions(residents: Array(residents.keys), loading: descriptor.role))
+        lock.withLock { identity = nil }
+        let sample = resources()
+        if ModelBudget.isLight(descriptor.role) {
+            let allowance = ModelBudget.lightModelAllowanceBytes
+            guard UInt64(residents.count + 1) * allowance <= ModelBudget.cacheMemoryBudgetBytes,
+                  sample.availableMemoryBytes > allowance + WorkerStateMachine.lowMemoryBytes,
+                  (sample.processMemoryBytes ?? 0) < ModelBudget.processMemoryCeilingBytes - allowance else {
+                throw WorkerRejection(code: "conserving", message: "Sem margem para carregar modelo leve.", retryAfter: 2)
+            }
+        }
         let base = directory.appending(path: descriptor.role, directoryHint: .isDirectory)
         let compiled = base.appending(path: "model.mlmodelc", directoryHint: .isDirectory)
         let package = base.appending(path: "model.mlpackage", directoryHint: .isDirectory)
@@ -286,7 +336,10 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
             }
         }
         manifest = descriptor; slotRequestedCompute = requested; slotCompute = compute; slotFallback = fallback
+        residents[descriptor.role] = Resident(model: model!, artifact: compiledArtifact, manifest: descriptor,
+            requested: requested, compute: compute, fallback: fallback)
         lock.withLock {
+            activity.activeModels = residents.keys.sorted()
             activity.slotMetrics.loaded(model: descriptor.role, milliseconds: Double(DispatchTime.now().uptimeNanoseconds - loadStart) / 1_000_000)
             identity = descriptor.role
             activity.coremlVerified = descriptor.detection?.coremlVerified ?? true

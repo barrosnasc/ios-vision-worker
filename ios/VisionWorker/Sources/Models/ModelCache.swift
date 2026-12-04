@@ -18,7 +18,7 @@ enum ExecutionPhase: String, Codable, Sendable {
 }
 
 struct SlotAccess: Codable, Sendable, Equatable {
-    enum Disposition: String, Codable, Sendable { case loaded, reused, switched }
+    enum Disposition: String, Codable, Sendable { case loaded, reused, switched, evicted }
     let model: String
     let disposition: Disposition
     var computeUnits: String? = nil
@@ -49,6 +49,8 @@ struct SlotMetrics: Codable, Sendable {
 struct ModelObservation: Codable, Sendable {
     var slotMetrics = SlotMetrics()
     var activeModel: String? = nil
+    var activeModels: [String] = []
+    var evictionEvents: [SlotAccess] = []
     var phase: ExecutionPhase = .idle
     var requestedModel: String? = nil
     var lastSlotAccess: SlotAccess? = nil
@@ -56,6 +58,7 @@ struct ModelObservation: Codable, Sendable {
     var modelStatus: String? = nil
     var computeUnits: String? = nil
     enum CodingKeys: String, CodingKey {
+        case activeModels = "active_models", evictionEvents = "eviction_events"
         case slotMetrics = "slot_metrics"
         case coremlVerified = "coreml_verified", modelStatus = "model_status", computeUnits = "compute_units"
         case activeModel = "active_model", phase, requestedModel = "requested_model", lastSlotAccess = "last_slot_access"
@@ -70,9 +73,10 @@ struct InferenceSummary: Codable, Sendable {
     var cacheEvents: [SlotAccess] = []
 }
 
-/// One actual Core ML slot; release it before switching model identities.
+/// Residency is owned by the serial inference queue; lifecycle release clears all residents.
 protocol ModelCache: Sendable {
     var activeModel: String? { get async }
+    var activeModels: [String] { get async }
     var observation: ModelObservation { get async }
     func reportActivity(_ phase: ExecutionPhase, model: String?)
     func releaseActiveModel() async
@@ -81,7 +85,10 @@ protocol ModelCache: Sendable {
 
 extension ModelCache {
     func modelCatalog() async -> [YOLOModelStatus] { [] }
-    var observation: ModelObservation { get async { ModelObservation(activeModel: await activeModel) } }
+    var activeModels: [String] { get async { await activeModel.map { [$0] } ?? [] } }
+    var observation: ModelObservation { get async {
+        ModelObservation(activeModel: await activeModel, activeModels: await activeModels)
+    } }
     func reportActivity(_ phase: ExecutionPhase, model: String? = nil) {}
 }
 
@@ -91,6 +98,14 @@ actor EmptyModelCache: ModelCache {
 }
 
 enum ModelBudget {
+    // Conservative planning allowances, never disk size interpreted as resident RAM.
+    static let cacheMemoryBudgetBytes: UInt64 = 768 * 1_048_576
+    static let lightModelAllowanceBytes: UInt64 = 256 * 1_048_576
+    static func isLight(_ role: String) -> Bool { ["yolo11n", "vehicle_full", "plate_full3"].contains(role) }
+    static func evictions(residents: [String], loading role: String) -> [String] {
+        if !isLight(role) { return residents }
+        return residents.filter { !isLight($0) || $0 == role }
+    }
     // Orçamento para TODO o processo, não uma garantia do sistema operacional.
     static let processMemoryCeilingBytes: UInt64 = 4_500_000_000
 }

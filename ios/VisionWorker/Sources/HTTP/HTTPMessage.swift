@@ -83,6 +83,11 @@ struct HTTPRequestParser {
     private var buffer = Data()
     private var head: (method: String, path: String, headers: [String: String], length: Int, query: [String: String])?
     private(set) var expectsContinue = false
+    private(set) var upgradeRemainder = Data()
+
+    mutating func takeUpgradeRemainder() -> Data {
+        let bytes = upgradeRemainder; upgradeRemainder = Data(); return bytes
+    }
 
     mutating func append(_ bytes: Data) throws -> HTTPRequest? {
         buffer.append(bytes)
@@ -126,6 +131,7 @@ struct HTTPRequestParser {
             let method = String(requestLine[0])
             let target = String(requestLine[1])
             let path = String(requestLine[1].split(separator: "?", maxSplits: 1)[0])
+            if path == "/ws/stream", requestLine[2] != "HTTP/1.1" { throw malformed() }
             let segments = path.split(separator: "/")
             let emptyCancel = segments.count == 3 && segments[0] == "jobs" && segments[2] == "cancel"
             if method == "POST", headers["content-length"] == nil, !emptyCancel {
@@ -148,6 +154,10 @@ struct HTTPRequestParser {
             buffer = Data(buffer[boundary.upperBound...])
         }
         guard let head else { return nil }
+        if head.method == "GET", head.path == "/ws/stream", head.headers["upgrade"] != nil, head.length == 0 {
+            upgradeRemainder = buffer; buffer = Data()
+            return HTTPRequest(method: head.method, path: head.path, headers: head.headers, body: Data(), query: head.query)
+        }
         guard buffer.count <= head.length else { throw malformed() }
         guard buffer.count == head.length else { return nil }
         return HTTPRequest(method: head.method, path: head.path, headers: head.headers, body: buffer, query: head.query)

@@ -74,8 +74,9 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
   usa a OLED SwiftUI nativa. `sleep_mode` é um booleano aditivo na entrada;
   preservar compatibilidade com módulos antigos. Sleep/Acordar, brilho,
   idle timer, pixel shift e ação de cancelamento continuam no host.
-- `Models/`: contrato de cache com **1 slot ativo**; liberar explicitamente o
-  modelo anterior antes de carregar outro. Teto de planejamento de **~4,5 GB
+- `Models/`: cache por orçamento: roles YOLO leves podem coexistir (reserva conservadora de
+  256 MiB por role, 768 MiB no conjunto); embeddings/tagger continuam exclusivos,
+  com despejo explícito dos demais antes de carregar. Teto de planejamento de **~4,5 GB
   de RAM para o processo inteiro**, sujeito ao limite real imposto pelo iOS.
   Nunca interpretar esse teto como memória garantida. CoreMLRunner carrega
   Documents/models/{siglip,dino,ccip,danbooru}/model.mlpackage ou model.mlmodelc,
@@ -138,6 +139,6 @@ de serviços do computador.
   disponíveis também com HUD Wasm. Não enviar pixels pela ABI Wasm.
 - Contar cargas frias bem-sucedidas e trocas de identidade separadamente;
   reutilização zera a sequência de trocas. Quatro trocas consecutivas alertam
-  possível thrashing. Não alterar a propriedade exclusiva do slot Core ML.
+  possível thrashing. Preservar o ownership do cache na fila serial Core ML e a exclusividade dos pesados.
 - `cancellation_requests` inclui finalizados e ativo cancelando; `cancelled_jobs`
   continua terminal. Nunca antecipar a liberação da FIFO ao pedir cancelamento.

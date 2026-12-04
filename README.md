@@ -8,7 +8,7 @@ A versão **0.5.1 (20)** corrige a estabilidade da interface, a publicação dos
 em RAM e a navegação Acessos → Dados, e isola Rust/JXL em um job de CI próprio.
 Inclui Sleep OLED em movimento, auto-sleep de 2 minutos, previews opcionais,
 catálogo YOLO na tela e métricas de trocas do slot.
-Mantém detecção opcional YOLO11 no cache Core ML de um slot, cache do codec no CI,
+Mantém detecção opcional YOLO11 no cache Core ML com orçamento de memória, cache do codec no CI,
 identificação de jobs e cancelamento
 cooperativo via HTTP. Usa libjxl estático via Rust para miniaturas JXL
 **VarDCT lossy**, com `effort=3` e qualidade perceptual configurável, mesmo sem
@@ -40,7 +40,7 @@ ios/VisionWorker/
     Pipeline/                     ImageIO e adapter Rust JXL fora da main thread
   JXLEncoder/                     encoder estático Rust e ABI C (sem slot ML)
     Runtime/                      ABI Wasm de pipeline e renderização OLED
-    Models/                       runner Core ML e cache de 1 slot
+    Models/                       runner Core ML e cache por classe de peso
     UI/                           OLEDStatusView
   Tests/                          conservação, FIFO, ImageIO, EMA, orçamento e UI Wasm
   Examples/                       módulos Rust sem WASI: analyze.wasm e ui.wasm
@@ -60,7 +60,7 @@ scripts/validate.py               validação de sintaxe/configuração no Linux
    o job `build`, em outro runner macOS da mesma arquitetura/toolchain, verifica
    os artefatos, prepara os modelos sintéticos de teste, resolve SwiftPM, inicia
    o simulador, compila com `build-for-testing` e executa com `test-without-building`.
-   O gate exige os 117 XCTests sem falhas antes do Release para
+   O gate exige os 137 XCTests sem falhas antes do Release para
    `generic/platform=iOS`, com deployment target iOS 18.0, sem assinatura.
 3. Baixe o artefato **VisionWorker-unsigned** da execução concluída. Extraia o ZIP
    do artefato: dentro dele estará **VisionWorker-unsigned.ipa**, cujo conteúdo é
@@ -980,7 +980,8 @@ models/
 
 Pacotes são diretórios: transfira um ZIP, extraia em Arquivos e mova `models`
 para o Documents do app. Pare o app antes de substituir pesos/manifest de um
-modelo em cache. O runner usa um único slot, libera o anterior antes da troca,
+modelo em cache. O runner mantém modelos pesados exclusivos e admite coexistência
+dos roles YOLO leves conforme o orçamento,
 compila/carrega fora da main thread e publica `active_model` real. Background,
 aviso de memória ou conservação liberam o cache; uma previsão já iniciada termina
 antes de liberar a FIFO. O teto de planejamento de 4,5 GB não garante RAM.
@@ -1025,7 +1026,7 @@ Pacotes, fixtures, ONNX, relatórios locais e pesos não entram no Git nem no IP
 principal. O build sem modelos continua utilizável para metadados/Wasm.
 
 
-## YOLO11: detecção opcional no mesmo slot Core ML
+## YOLO11: detecção opcional no cache Core ML
 
 Instale `model.mlpackage` (ou `model.mlmodelc` compilado para iPhone),
 `metadata.json` e `labels.json` de cada role de `build/coreml-models/<role>/`
@@ -1086,7 +1087,7 @@ YOLO usa `cpu_only` por padrão. `compute_units` aceita `cpu_gpu`, `cpu_ne` ou
 `all` como opções experimentais explícitas. `fallback_cpu=true` (default) tenta
 CPU após erro recuperável de carga/prediction; não recupera crash do processo,
 travamento de driver ou jetsam. Um fallback também libera o slot anterior antes
-de recarregar. Mudanças de role/backend passam pelo mesmo slot de embeddings,
+de recarregar. Mudanças de backend recarregam o role; embeddings continuam exclusivos,
 com eventos `loaded`/`reused`/`switched`, backend efetivo e `fallback_cpu`.
 Aviso de memória/background/conservação liberam o modelo após a operação nativa
 sair; cancelamento não força interrupção de uma prediction síncrona nem libera
@@ -1150,8 +1151,8 @@ conta como carga fria; recarga do mesmo modelo conta como carga, sem troca de
 identidade. Quatro trocas seguidas sem reutilização exibem aviso de possível
 thrashing. As métricas da sessão ficam em `/health` →
 `model_observation.slot_metrics`: `switches`, `cold_loads`,
-`consecutive_switches`, `last_cold_load_ms`. O slot continua único e é liberado
-antes de carregar outro modelo; o teto de planejamento continua ~4,5 GB.
+`consecutive_switches`, `last_cold_load_ms`. Modelos leves podem coexistir conforme o orçamento descrito abaixo; modelos
+pesados continuam exclusivos. O teto de planejamento do processo continua ~4,5 GB.
 
 `active_model` permanece JSON **null** enquanto vazio. O campo aditivo
 `cancellation_requests` conta cancelamentos finalizados mais o ativo com
@@ -1159,8 +1160,8 @@ cancelamento solicitado; `cancelled_jobs` conta somente finalizados. A solicita�
 não libera o slot/FIFO até o pipeline sair. A ação nativa atualiza seu snapshot
 assim que o worker confirma a solicitação.
 
-A suíte contém **117 XCTests** (os 100 originais, nove de proteção OLED e oito de navegação/previews); o gate do CI
-exige pelo menos 117 testes sem falhas, seguido do build Release iOS 18.0 sem
+A suíte contém **137 XCTests** (os 100 originais, 17 de OLED/previews e 20 de cache/WebSocket); o gate do CI
+exige pelo menos 137 testes sem falhas, seguido do build Release iOS 18.0 sem
 assinatura. Parsing Swift no Linux não comprova typecheck, XCTest ou build iOS.
 
 ## Pipeline CI: caches e diagnóstico de falhas
@@ -1183,7 +1184,7 @@ fontes Cargo, intermediários Wasm, downloads pip, fixtures sintéticas verifica
 XCFramework JXL testado e fontes SwiftPM. Chaves de artefatos Apple incluem o
 fingerprint de Xcode/SDK/compiladores e os arquivos que os produzem. As fixtures
 usam chave exata de toolchain, requisitos Python e scripts de geração/paridade;
-mesmo com cache, os testes Python de contrato e os 117 XCTests continuam obrigatórios.
+mesmo com cache, os testes Python de contrato e os 137 XCTests continuam obrigatórios.
 Os caches do job Apple são salvos logo após cada preparação bem-sucedida, antes
 que uma falha de compilação impeça seu reaproveitamento.
 
@@ -1227,3 +1228,172 @@ A utility task apenas prepara o preview. O worker publica a miniatura e o resumo
 do acesso juntos, sem await entre eles; cancelar um job pendente não pode mais
 podar um preview cujo job ativo ainda não entrou no histórico. A geração do buffer
 continua invalidando capturas antigas ao desativar a preferência ou limpar a RAM.
+
+## Cache Core ML e WebSocket binário v1
+
+`GET /health` e `POST /pipelines/run` preservam o contrato existente. O mesmo
+`WorkerService` serial e o mesmo `CoreMLRunner` atendem HTTP e WebSocket: nunca há
+duas inferências simultâneas. Nenhum vetor ou imagem entra no histórico textual.
+
+O cache permite residentes `yolo11n`, `vehicle_full` e `plate_full3`, com uma
+reserva de planejamento conservadora de **256 MiB por modelo leve**, limitada a
+**768 MiB** no conjunto leve. Isso não é medição do consumo, nem conversão dos
+~5,4 MB em disco para RAM. Carregar `siglip`, `dino`, `ccip` ou `danbooru` despeja
+todos os residentes; carregar um leve despeja qualquer pesado. Cada carga também
+revalida a memória disponível e o teto do processo de 4.500.000.000 bytes, além da
+margem para bitmaps. Esse teto não é memória garantida pelo iOS. Background,
+conservação, aviso de memória e liberação explícita limpam todos os residentes.
+
+`active_model` continua sendo o último modelo selecionado realmente carregado,
+ou `null`. Campos aditivos de `/health`:
+
+```json
+{
+  "active_models": ["plate_full3", "vehicle_full"],
+  "cache_memory_budget_mb": 768,
+  "supports_ws_stream": true,
+  "ws_endpoint": "/ws/stream",
+  "ws_protocol_version": 1,
+  "ws_max_frame_bytes": 8388608
+}
+```
+
+`cache_memory_budget_mb` descreve a reserva do conjunto **leve**, em MiB; não é
+limite de tamanho dos embeddings exclusivos. As métricas existentes de cargas
+frias/trocas/reutilização permanecem. `model_observation.eviction_events` registra
+os últimos 64 despejos (`disposition: "evicted"`), separadamente dos eventos por
+inferência, preservando a sequência histórica de `loaded`/`switched`/`reused`.
+Alternar entre dois residentes leves produz `reused`, sem nova carga fria.
+
+### Conexão e configuração
+
+Conecte a `ws://IP_DO_IPHONE:8085/ws/stream`. O listener faz upgrade [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455.html) na
+mesma porta HTTP, com [`TCP_NODELAY`](https://developer.apple.com/documentation/network/nwprotocoltcp/options/nodelay). O transporte aceita mensagens fragmentadas,
+exige máscara do cliente e não negocia compressão. Um proxy externo pode terminar
+TLS para `wss://`; o app continua destinado à LAN confiável, sem autenticação.
+O limite de 12 conexões é compartilhado com HTTP.
+
+A primeira mensagem deve ser texto JSON (até 16 KiB):
+
+```json
+{"type":"configure","mode":"latest","model_role":"vehicle_full","cascade_role":"plate_full3","conf_threshold":0.25,"iou_threshold":0.45,"max_in_flight":2}
+```
+
+Roles principais: `vehicle_full`, `plate_full3`, `yolo11n`, `siglip`, `dino`,
+`ccip`. `cascade_role` é opcional e permitido apenas entre roles YOLO. Embeddings
+usam o mesmo pré-processamento e vetor L2 de 768 floats do HTTP. `max_in_flight`
+deve ser 1 ou 2; 1 desativa o prefetch. Não se reconfigura uma sessão pronta:
+abra outra conexão para mudar o role ou modo.
+
+```json
+{"type":"ready","session_id":"UUID","mode":"latest","credits":2,"active_models":[]}
+```
+
+`ready` informa os residentes atuais; a carga continua sob demanda no primeiro
+frame, como no HTTP. Modelos ausentes geram erro explícito, sem inferência fictícia.
+
+### Mensagens binárias do cliente
+
+Uma mensagem WebSocket binária contém cabeçalho de **24 bytes**, metadados e a
+imagem. Todos os inteiros são unsigned e **Big-Endian**. O limite de 8.388.608
+bytes inclui cabeçalho e metadados, inclusive após remontar fragmentos RFC 6455.
+
+| Offset | Bytes | Campo |
+| --- | ---: | --- |
+| 0 | 1 | `version = 1` |
+| 1 | 1 | `msg_type`: 1 imagem, 2 cancelar |
+| 2 | 1 | `flags`: bit 0 latest, bit 1 incluir `bbox_px`, bit 2 já em letterbox |
+| 3 | 1 | `format`: 1 JPEG, 2 PNG, 3 HEIC, 4 RGB888 |
+| 4 | 8 | `frame_id` |
+| 12 | 8 | `sent_at_ms`, ecoado sem alteração |
+| 20 | 2 | `meta_len` |
+| 22 | 2 | `reserved = 0` |
+| 24 | `meta_len` | objeto JSON UTF-8 opcional |
+| 24 + `meta_len` | restante | imagem crua, sem Base64/multipart |
+
+O JSON opcional aceita `conf_threshold` e `iou_threshold` por frame. RGB888
+exige exatamente 640×640×3 bytes, RGB intercalado. Letterbox exige imagem 640×640,
+orientação EXIF 1; suas caixas referem-se a esse canvas, sem inventar geometria da
+imagem original anterior ao letterbox. Os bits restantes e formatos desconhecidos
+são rejeitados. Cancelamento usa o mesmo cabeçalho, com `msg_type=2`, o ID alvo,
+formato válido e **sem metadados nem imagem**. IDs devem ser únicos entre os frames
+em execução/espera da sessão; `UInt64` acima de 2^53 exige cuidado em clientes JS.
+
+### Fila, respostas e cancelamento
+
+Em `latest`, com capacidade 2, há um ativo e um pendente. A chegada de outro
+substitui o pendente imediatamente e incrementa `dropped_since_last`. O modo da
+sessão determina essa política; o bit 0 é uma indicação redundante em `latest`.
+O ativo nunca é interrompido por substituição. Frames descartados não são jobs
+admitidos e não entram nos contadores/EMA.
+
+Em `fifo`, envie somente enquanto houver créditos. Cada imagem consome um crédito;
+uma resposta publica o número **absoluto** de slots livres da sessão. A capacidade
+máxima é 2 (ativo + prefetch). Excedê-la gera `no_credits`, sem reter a imagem.
+Em `latest`, substituições são permitidas com créditos zero quando existe prefetch.
+O prefetch fica na sessão; só o ativo é submetido à FIFO global do worker, junto
+com os jobs HTTP. A fila global ainda pode recusar carga com erro recuperável.
+
+YOLO retorna texto JSON compacto:
+
+```json
+{"type":"result","frame_id":42,"sent_at_ms":1700000000000,"credits":1,"dropped_since_last":1,"model_role":"vehicle_full","detections":[],"cascade_detections":[],"timings":{"queue_ms":2.1,"decode_ms":3.2,"inference_ms":8.4,"postprocess_ms":0.8,"total_ms":15.5}}
+```
+
+Tempos acima são apenas um exemplo de formato, não benchmark. A cascata recorta
+cada detecção principal da imagem orientada, executa o segundo role serialmente
+no **mesmo job**, e retorna `cascade_detections` com `parent_index` e `detections`.
+As caixas filhas são remapeadas à imagem principal; `bbox_norm` sempre é enviado,
+`bbox_px` somente com bit 1. Os dois modelos leves permanecem quentes entre frames.
+Não há OCR de caracteres: essa cascata detecta veículos/placas.
+
+Embeddings retornam `embedding: [float, ...]`, com os mesmos IDs, créditos e
+`timings`. v1 envia floats numericamente em JSON; não negocia saída binária de
+embeddings. `queue_ms` inclui a espera no prefetch e na FIFO global; `total_ms`
+mede a partir da recepção do frame até a montagem da resposta, sem tempo de rede.
+
+```json
+{"type":"error","frame_id":42,"code":"conserving_resources","retryable":true,"credits":2,"dropped_since_last":0}
+```
+
+Erros de aplicação (configuração/frame inválido, ausência de modelo, conservação,
+fila cheia e cancelamento) preservam a conexão. Erros de framing RFC 6455 fecham
+com 1002. O servidor envia Ping a cada 15 s e exige o Pong correspondente até o
+próximo heartbeat. Bibliotecas WebSocket normalmente respondem automaticamente.
+O cliente lento tem buffer de saída limitado a 1 MiB; exceder esse limite encerra
+a conexão e cancela sua sessão.
+
+Cancelar o pendente libera o crédito imediatamente; cancelar o ativo solicita
+cancelamento cooperativo e só devolve seu crédito depois de sair do pipeline.
+A desconexão descarta o prefetch e cancela o ativo sem liberar a inferência antes
+de sua saída. O cache compartilhado permanece disponível para outros clientes.
+Background cancela as conexões e os jobs por meio do lifecycle existente.
+
+Exemplo Python (`pip install websockets` no ambiente do cliente):
+
+```python
+import asyncio, json, struct, time
+from pathlib import Path
+import websockets
+
+async def main():
+    async with websockets.connect("ws://192.168.1.10:8085/ws/stream",
+                                  max_size=8388608) as ws:
+        await ws.send(json.dumps({"type": "configure", "mode": "fifo",
+                                  "model_role": "siglip", "max_in_flight": 2}))
+        ready = json.loads(await ws.recv())
+        assert ready["type"] == "ready"
+        header = struct.pack(">BBBBQQHH", 1, 1, 0, 1, 42,
+                             time.time_ns() // 1_000_000, 0, 0)
+        await ws.send(header + Path("foto.jpg").read_bytes())
+        print(json.loads(await ws.recv()))
+
+asyncio.run(main())
+```
+
+Foram acrescentados 20 XCTests de protocolo, sessão, residência, cascata e
+conexão real com URLSessionWebSocketTask em loopback,
+preservando os 117 existentes (137 no total). O gate macOS exige todos antes do
+Release sem assinatura. Testes portáveis com dependências Apple substituídas
+não comprovam comportamento do Network.framework/Core ML no iPhone; a paridade
+de produção continua dependendo de medições reais no dispositivo.

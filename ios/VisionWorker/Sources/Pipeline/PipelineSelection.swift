@@ -7,14 +7,17 @@ struct PipelineSelection: Codable, Equatable, Sendable {
     let steps: [String]
     var thumbnailOptions = ThumbnailOptions()
     var detectionOptions = DetectionOptions()
+    var cascadeRole: String? = nil
+    var rawRGB = false
+    var preletterboxed = false
     var includesThumbnail: Bool { steps.contains("thumbnail") }
-    var modelSelection: Self { Self(models: models, steps: steps.filter { $0 != "thumbnail" }, detectionOptions: detectionOptions) }
+    var modelSelection: Self { Self(models: models, steps: steps.filter { $0 != "thumbnail" }, detectionOptions: detectionOptions, cascadeRole: cascadeRole, rawRGB: rawRGB, preletterboxed: preletterboxed) }
     static let metadata = PipelineSelection(models: [], steps: [])
     var isEmpty: Bool { steps.isEmpty }
     var profile: String {
         let base = steps.sorted().joined(separator: "+")
         guard models.contains(where: YOLOMetadata.roles.contains) else { return base }
-        return base + ":\(detectionOptions.compute.rawValue):\(detectionOptions.confidence):\(detectionOptions.iou):\(detectionOptions.classAgnostic):\(detectionOptions.fallbackCPU)"
+        return base + (cascadeRole.map { ":cascade:" + $0 } ?? "") + ":\(detectionOptions.compute.rawValue):\(detectionOptions.confidence):\(detectionOptions.iou):\(detectionOptions.classAgnostic):\(detectionOptions.fallbackCPU)"
     }
 
     static func parse(models: String?, steps: String?) throws -> Self {
@@ -96,6 +99,7 @@ struct InferenceResult: Sendable {
     var coremlVerified: Bool? = nil
     var modelStatus: String? = nil
     var detectionGeometry: LetterboxGeometry? = nil
+    var cascadeDetections: [CascadeDetection]? = nil
     var postprocessMS: Double = 0
     var summary: InferenceSummary {
         InferenceSummary(decodeMS: decodeMS, loadMS: loadMS, inferMS: inferMS, cacheEvents: cacheEvents)
@@ -153,4 +157,9 @@ enum InferencePostprocessing {
         return (tags.sorted { $0.1.confidence == $1.1.confidence ? $0.0 < $1.0 : $0.1.confidence > $1.1.confidence }.prefix(35).map(\.1),
                 ratings.sorted { $0.1.score == $1.1.score ? $0.0 < $1.0 : $0.1.score > $1.1.score }.map(\.1))
     }
+}
+
+struct CascadeDetection: Codable, Sendable {
+    let parentIndex: Int
+    let detections: [ObjectDetection]
 }

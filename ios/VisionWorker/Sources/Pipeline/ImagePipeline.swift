@@ -88,6 +88,10 @@ struct ImageIOPipeline: ImagePipeline {
             queue.async {
                 let result: Result<(ImageMetadata, Double), Error> = autoreleasepool {
                     let start = DispatchTime.now().uptimeNanoseconds
+                    if selection.rawRGB {
+                        guard imageData.count == 640 * 640 * 3 else { return .failure(PipelineError.invalidImage) }
+                        return .success((ImageMetadata(width: 640, height: 640, format: "rgb888", frameCount: 1, inputBytes: imageData.count), 0))
+                    }
                     guard
                         let source = CGImageSourceCreateWithData(
                             imageData as CFData,
@@ -125,6 +129,9 @@ struct ImageIOPipeline: ImagePipeline {
             var thumbnailStart: UInt64?
             do {
                 try Task.checkCancellation()
+                if selection.preletterboxed, metadata.width != 640 || metadata.height != 640 || metadata.orientation != 1 {
+                    throw StreamFailure(code: "invalid_letterbox_size")
+                }
                 let shared = RequestImage(data: imageData, metadata: metadata)
                 if selection.includesThumbnail { try selection.thumbnailOptions.validate() }
                 if selection.includesThumbnail, !(await thumbnails.isAvailable()) {
@@ -135,6 +142,39 @@ struct ImageIOPipeline: ImagePipeline {
                     guard let inference else { throw InferenceError(code: "inference_unavailable", message: "Runner Core ML ausente.", status: 503) }
                     output.inference = try await inference.run(imageData: imageData, metadata: metadata, selection: selection.modelSelection, shared: shared)
                 }
+                if let cascade = selection.cascadeRole, var result = output.inference {
+                    let parentDetections = result.detections ?? []
+                    let cropDecodeStart = DispatchTime.now().uptimeNanoseconds
+                    let rgb: RGBImage = try await withCheckedThrowingContinuation { continuation in
+                        queue.async {
+                            continuation.resume(with: Result { try ImagePreprocessor.decode(imageData, metadata: metadata, draftSize: nil, shared: shared) })
+                        }
+                    }
+                    result.decodeMS += Double(DispatchTime.now().uptimeNanoseconds - cropDecodeStart) / 1_000_000
+                    result.cascadeDetections = []
+                    for (index, parent) in parentDetections.enumerated() {
+                        try Task.checkCancellation()
+                        let cropStart = DispatchTime.now().uptimeNanoseconds
+                        let crop: (Data, DetectionBox) = try await withCheckedThrowingContinuation { continuation in
+                            queue.async { continuation.resume(with: Result { try StreamImage.crop(rgb, detection: parent) }) }
+                        }
+                        try Task.checkCancellation()
+                        result.decodeMS += Double(DispatchTime.now().uptimeNanoseconds - cropStart) / 1_000_000
+                        output.inference = result
+                        var childSelection = try PipelineSelection.parse(models: cascade, steps: nil)
+                        childSelection.detectionOptions = selection.detectionOptions
+                        let child = try await execute(imageData: crop.0, waitMS: nil, selection: childSelection)
+                        guard let childResult = child.inference else { throw PipelineError.invalidImage }
+                        result.cascadeDetections?.append(CascadeDetection(parentIndex: index, detections:
+                            StreamImage.remap(childResult.detections ?? [], crop: crop.1, metadata: metadata)))
+                        result.decodeMS += child.metadataMS + childResult.decodeMS
+                        result.loadMS += childResult.loadMS; result.inferMS += childResult.inferMS
+                        result.postprocessMS += childResult.postprocessMS
+                        result.cacheEvents += childResult.cacheEvents; result.executedModels += childResult.executedModels
+                        output.inference = result
+                    }
+                    output.inference = result
+                }
                 if selection.includesThumbnail {
                     try Task.checkCancellation()
                     inference?.reportActivity(.thumbnail, model: nil)
@@ -144,6 +184,15 @@ struct ImageIOPipeline: ImagePipeline {
                 }
                 output.imageDecodeCount = shared.decodeCount
                 return output
+            } catch let failure as PipelineExecutionFailure {
+                var summary = output.inference?.summary ?? InferenceSummary()
+                summary.decodeMS += failure.inferenceSummary?.decodeMS ?? 0
+                summary.loadMS += failure.inferenceSummary?.loadMS ?? 0
+                summary.inferMS += failure.inferenceSummary?.inferMS ?? 0
+                summary.cacheEvents += failure.inferenceSummary?.cacheEvents ?? []
+                throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: wasmResult,
+                    executedModels: (output.inference?.executedModels ?? []) + failure.executedModels,
+                    inferenceSummary: summary, metadataMS: milliseconds)
             } catch let failure as InferenceExecutionFailure {
                 throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: wasmResult, executedModels: failure.executedModels,
                                                inferenceSummary: failure.summary, metadataMS: milliseconds)

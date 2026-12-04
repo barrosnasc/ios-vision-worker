@@ -33,7 +33,10 @@ final class LocalHTTPServer: @unchecked Sendable {
                 guard let endpointPort = NWEndpoint.Port(rawValue: port), port != 0 else {
                     throw HTTPFailure(status: 500, code: "invalid_port", message: "Porta inválida.")
                 }
-                let newListener = try NWListener(using: .tcp, on: endpointPort)
+                let tcp = NWProtocolTCP.Options()
+                tcp.noDelay = true
+                let parameters = NWParameters(tls: nil, tcp: tcp)
+                let newListener = try NWListener(using: parameters, on: endpointPort)
                 // Bonjour também permite a descoberta e a autorização de rede local.
                 newListener.service = NWListener.Service(name: "VisionWorker", type: "_visionworker._tcp")
                 newListener.stateUpdateHandler = { [weak self, weak newListener] state in
@@ -100,7 +103,7 @@ final class LocalHTTPServer: @unchecked Sendable {
 }
 
 /// NWConnection e seus callbacks usam a mesma fila serial do servidor.
-private final class HTTPConnection: @unchecked Sendable {
+final class HTTPConnection: @unchecked Sendable {
     private let connection: NWConnection
     private let queue: DispatchQueue
     private let worker: WorkerService
@@ -111,6 +114,7 @@ private final class HTTPConnection: @unchecked Sendable {
     private var finished = false
     private var responded = false
     private var sentContinue = false
+    private var webSocket: WebSocketConnection?
 
     init(
         connection: NWConnection, queue: DispatchQueue, worker: WorkerService,
@@ -139,6 +143,7 @@ private final class HTTPConnection: @unchecked Sendable {
         timeout = nil
         requestTask?.cancel()
         requestTask = nil
+        webSocket?.cancel(); webSocket = nil
         connection.stateUpdateHandler = nil
         connection.cancel()
         onClose()
@@ -164,6 +169,10 @@ private final class HTTPConnection: @unchecked Sendable {
             guard let self, !self.finished, !self.responded else { return }
             do {
                 if let request = try self.parser.append(data ?? Data()) {
+                    if request.path == "/ws/stream" {
+                        self.upgrade(request)
+                        return
+                    }
                     self.armTimeout(seconds: 60)
                     self.requestTask = Task { [weak self, worker = self.worker] in
                         let response = await PipelineRouter.route(request, worker: worker)
@@ -188,6 +197,28 @@ private final class HTTPConnection: @unchecked Sendable {
             } catch {
                 self.send(.failure(400, code: "invalid_request", message: "Requisição inválida."))
             }
+        }
+    }
+
+    private func upgrade(_ request: HTTPRequest) {
+        do {
+            let handshake = try WebSocketCodec.upgrade(request)
+            responded = true
+            armTimeout(seconds: 5)
+            let stream = WebSocketConnection(connection: connection, worker: worker) { [weak self] in
+                guard let self else { return }
+                self.queue.async { self.cancel() }
+            }
+            webSocket = stream
+            let remainder = parser.takeUpgradeRemainder()
+            connection.send(content: handshake, completion: .contentProcessed { [weak self] error in
+                guard let self, !self.finished else { return }
+                if error != nil { self.cancel(); return }
+                self.timeout?.cancel(); self.timeout = nil
+                stream.start(remainder: remainder)
+            })
+        } catch {
+            send(.failure(400, code: "invalid_websocket_upgrade", message: "Upgrade WebSocket v13 inválido."))
         }
     }
 

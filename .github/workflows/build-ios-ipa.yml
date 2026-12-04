@@ -465,9 +465,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             test-without-building 2>&1 | tee build/xctest.log
 
-      - name: Require all 117 XCTests with zero failures
+      - name: Require all 137 XCTests with zero failures
         run: |
-          python3 -c 'import re,sys; counts=[int(n) for n in re.findall(r"Executed (\d+) tests, with 0 failures", open(sys.argv[1]).read())]; assert counts and max(counts) >= 117, counts; print(f"XCTest gate: {max(counts)} tests, zero failures")' build/xctest.log
+          python3 -c 'import re,sys; counts=[int(n) for n in re.findall(r"Executed (\d+) tests, with 0 failures", open(sys.argv[1]).read())]; assert counts and max(counts) >= 137, counts; print(f"XCTest gate: {max(counts)} tests, zero failures")' build/xctest.log
 
       - name: Build Release for iPhone without signing
         run: |
