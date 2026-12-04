@@ -1,0 +1,111 @@
+name: Publish unsigned iOS IPA
+
+on:
+  workflow_run:
+    workflows: [Build unsigned iOS IPA]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Run ID of a successful Build unsigned iOS IPA on main
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-unsigned-ios-ipa
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN_ID: ${{ github.event.workflow_run.id || inputs.build_run_id }}
+    steps:
+      - name: Verify the source build
+        id: build
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/build-ios-ipa.yml" and
+            .head_repository.full_name == $repo and .head_branch == "main" and
+            .status == "completed" and .conclusion == "success"
+          ' <<< "$run" >/dev/null
+          jq -r '"commit=\(.head_sha)", "attempt=\(.run_attempt)"' <<< "$run" >> "$GITHUB_OUTPUT"
+
+      - name: Download the unsigned IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: VisionWorker-unsigned
+          path: release
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN_ID }}
+
+      - name: Verify and publish the release
+        working-directory: release
+        env:
+          BUILD_COMMIT: ${{ steps.build.outputs.commit }}
+          BUILD_ATTEMPT: ${{ steps.build.outputs.attempt }}
+        run: |
+          set -euo pipefail
+
+          version_and_build=$(python3 - <<'PY'
+          import plistlib
+          import re
+          from zipfile import ZipFile
+
+          with ZipFile("VisionWorker-unsigned.ipa") as ipa:
+              if any(".appex/" in name for name in ipa.namelist()):
+                  raise SystemExit("Unexpected app extension in the IPA")
+              info = plistlib.loads(ipa.read("Payload/VisionWorker.app/Info.plist"))
+
+          version = info["CFBundleShortVersionString"]
+          build = str(info["CFBundleVersion"])
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9]+", build):
+              raise SystemExit("Invalid app version or build number")
+          print(f"{version} ({build})")
+          PY
+          )
+          title="Vision Worker $version_and_build para AltStore Classic"
+          tag="ios-$BUILD_RUN_ID-$BUILD_ATTEMPT"
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s 'add')
+          if jq -e --arg title "$title" --arg tag "$tag" '
+            any(.[]; (.draft | not) and (.name == $title or .tag_name == $tag))
+          ' <<< "$releases" >/dev/null; then
+            echo "Release already published for $version_and_build"
+            exit 0
+          fi
+
+          sha256sum VisionWorker-unsigned.ipa > VisionWorker-unsigned.ipa.sha256
+          checksum=$(cut -d ' ' -f 1 VisionWorker-unsigned.ipa.sha256)
+          draft=$(jq -c --arg tag "$tag" '.[] | select(.draft and .tag_name == $tag)' <<< "$releases")
+          if [[ -n "$draft" ]]; then
+            jq -e --arg commit "$BUILD_COMMIT" '.target_commitish == $commit' <<< "$draft" >/dev/null
+            jq -r '.body // ""' <<< "$draft" | sed '/^SHA-256: /d' > notes.md
+            printf '\nSHA-256: %s\n' "$checksum" >> notes.md
+          else
+            cat > notes.md <<NOTES
+          $title.
+
+          Commit: $BUILD_COMMIT
+          Build/testes: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID
+          SHA-256: $checksum
+
+          IPA Release sem assinatura Apple, sem extensões. Atualizar pelo AltStore Classic.
+          Documents/ui.wasm e outros dados do app são separados do IPA.
+          NOTES
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$BUILD_COMMIT" --title "$title" --notes-file notes.md
+          fi
+
+          gh release upload "$tag" VisionWorker-unsigned.ipa VisionWorker-unsigned.ipa.sha256 \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --notes-file notes.md
