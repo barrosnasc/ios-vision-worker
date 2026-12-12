@@ -173,7 +173,9 @@ final class HTTPConnection: @unchecked Sendable {
                         self.upgrade(request)
                         return
                     }
-                    self.armTimeout(seconds: 60)
+                    // Compiling a Core ML package may take longer than an image job.
+                    let modelUpload = request.method == "PUT" && request.path.split(separator: "/").first == "models"
+                    self.armTimeout(seconds: modelUpload ? 600 : 60)
                     self.requestTask = Task { [weak self, worker = self.worker] in
                         let response = await PipelineRouter.route(request, worker: worker)
                         guard !Task.isCancelled, let self else { return }

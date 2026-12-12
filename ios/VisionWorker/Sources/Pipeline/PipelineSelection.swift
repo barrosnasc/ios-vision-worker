@@ -5,24 +5,31 @@ import Foundation
 struct PipelineSelection: Codable, Equatable, Sendable {
     let models: [String]
     let steps: [String]
+    var backendProfiles: [String: String] = [:]
+    var usesGGUF: Bool { !backendProfiles.isEmpty }
     var thumbnailOptions = ThumbnailOptions()
     var detectionOptions = DetectionOptions()
     var cascadeRole: String? = nil
     var rawRGB = false
     var preletterboxed = false
+    var wasmSteps: [String] = []
+    var streamPipelineOnly = false
     var includesThumbnail: Bool { steps.contains("thumbnail") }
-    var modelSelection: Self { Self(models: models, steps: steps.filter { $0 != "thumbnail" }, detectionOptions: detectionOptions, cascadeRole: cascadeRole, rawRGB: rawRGB, preletterboxed: preletterboxed) }
+    var modelSelection: Self { Self(models: models, steps: steps.filter { $0 != "thumbnail" && !wasmSteps.contains($0) }, backendProfiles: backendProfiles, detectionOptions: detectionOptions, cascadeRole: cascadeRole, rawRGB: rawRGB, preletterboxed: preletterboxed) }
     static let metadata = PipelineSelection(models: [], steps: [])
     var isEmpty: Bool { steps.isEmpty }
     var profile: String {
-        let base = steps.sorted().joined(separator: "+")
-        guard models.contains(where: YOLOMetadata.roles.contains) else { return base }
+        let base = steps.sorted().joined(separator: "+") + backendProfiles.sorted { $0.key < $1.key }.map { ":" + $0.key + ":" + $0.value }.joined()
+        guard models.contains(where: { !["siglip", "dino", "ccip", "danbooru"].contains($0) }) else { return base }
         return base + (cascadeRole.map { ":cascade:" + $0 } ?? "") + ":\(detectionOptions.compute.rawValue):\(detectionOptions.confidence):\(detectionOptions.iou):\(detectionOptions.classAgnostic):\(detectionOptions.fallbackCPU)"
     }
 
-    static func parse(models: String?, steps: String?) throws -> Self {
+    static func parse(models: String?, steps: String?, dynamicSteps: Set<String> = [], dynamicModels: [String: String] = [:]) throws -> Self {
         func tokens(_ value: String?) -> [String] {
-            (value ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            (value ?? "").split(separator: ",").map {
+                let value = $0.trimmingCharacters(in: .whitespaces)
+                return dynamicSteps.contains(value) ? value : value.lowercased()
+            }
         }
         func expand(_ token: String) throws -> [String] {
             switch token {
@@ -31,31 +38,36 @@ struct PipelineSelection: Codable, Equatable, Sendable {
             case "yolo", "yolo11": return ["yolo11n"]
             case "tags", "tagging": return ["tags"]
             case "tagger", "danbooru": return ["tags", "rating"]
-            default: throw InferenceError(code: "unsupported_step", message: "Step não suportado: \(token).", status: 400)
+            default:
+                if dynamicModels[token] == "yolo" || dynamicModels[token]?.hasPrefix("gguf_embedding:") == true { return [token] }
+                if dynamicSteps.contains(token) { return [token] }
+                throw InferenceError(code: "unsupported_step", message: "Step não suportado: \(token).", status: 400)
             }
         }
         let modelTokens = tokens(models), stepTokens = tokens(steps)
         let allowed = try modelTokens.flatMap(expand)
-        let detectors = allowed.filter { YOLOMetadata.roles.contains($0) }
+        let detectors = allowed.filter { YOLOMetadata.roles.contains($0) || dynamicModels[$0] == "yolo" }
         let requested = try stepTokens.flatMap { token in
             if ["yolo", "yolo11"].contains(token), detectors.count == 1 { return detectors }
             return try expand(token)
         }
         let selected = stepTokens.isEmpty ? allowed : requested
         func role(_ step: String) -> String { ["tags", "rating"].contains(step) ? "danbooru" : step }
-        if !modelTokens.isEmpty && requested.contains(where: { $0 != "thumbnail" && !allowed.map(role).contains(role($0)) }) {
+        if !modelTokens.isEmpty && requested.contains(where: { $0 != "thumbnail" && !dynamicSteps.contains($0) && !allowed.map(role).contains(role($0)) }) {
             throw InferenceError(code: "inconsistent_selection", message: "steps requer um modelo ausente em models.", status: 400)
         }
-        let ordered = ["siglip", "dino", "ccip", "tags", "rating", "yolo11n", "vehicle_full", "plate_full3", "thumbnail"].filter { selected.contains($0) }
+        let native = ["siglip", "dino", "ccip", "tags", "rating", "yolo11n", "vehicle_full", "plate_full3", "thumbnail"] + dynamicModels.filter { $0.value == "yolo" && !YOLOMetadata.roles.contains($0.key) }.keys.sorted() + dynamicModels.filter { $0.value.hasPrefix("gguf_embedding:") }.keys.sorted()
+        let dynamic = selected.filter { dynamicSteps.contains($0) && !native.contains($0) }
+        let ordered = native.filter { selected.contains($0) } + dynamic.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         if (models != nil || steps != nil) && ordered.isEmpty {
             throw InferenceError(code: "empty_selection", message: "Informe ao menos um modelo/step.", status: 400)
         }
         var roles: [String] = []
-        for step in ordered where step != "thumbnail" && !roles.contains(role(step)) { roles.append(role(step)) }
-        guard roles.filter({ YOLOMetadata.roles.contains($0) }).count <= 1 else {
+        for step in ordered where step != "thumbnail" && !dynamic.contains(step) && !roles.contains(role(step)) { roles.append(role(step)) }
+        guard roles.filter({ YOLOMetadata.roles.contains($0) || dynamicModels[$0] == "yolo" }).count <= 1 else {
             throw InferenceError(code: "inconsistent_selection", message: "Selecione um único role YOLO por job.", status: 400)
         }
-        return Self(models: roles, steps: ordered)
+        return Self(models: roles, steps: ordered, backendProfiles: dynamicModels.filter { roles.contains($0.key) && $0.value.hasPrefix("gguf_embedding:") }, wasmSteps: Array(ordered.filter { dynamic.contains($0) }))
     }
 }
 

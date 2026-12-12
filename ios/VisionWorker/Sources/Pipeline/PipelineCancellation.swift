@@ -6,8 +6,10 @@ import Foundation
 final class PipelineCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
+    private let external: @Sendable () -> Bool
+    init(external: @escaping @Sendable () -> Bool = { false }) { self.external = external }
     func cancel() { lock.withLock { cancelled = true } }
     func check() throws {
-        if lock.withLock({ cancelled }) { throw CancellationError() }
+        if lock.withLock({ cancelled }) || external() { throw CancellationError() }
     }
 }

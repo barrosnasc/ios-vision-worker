@@ -53,8 +53,8 @@ struct YOLOMetadata: Codable, Sendable {
         case coremlVerified = "coreml_verified", simulationPassed = "simulation_passed"
     }
     func validate(role expected: String) throws {
-        let count = ["yolo11n": 80, "vehicle_full": 4, "plate_full3": 1][expected]
-        guard schema == 1, role == expected, count == classNames.count, inputSize == [640, 640],
+        let count = ["yolo11n": 80, "vehicle_full": 4, "plate_full3": 1][expected] ?? classNames.count
+        guard schema == 1, role == expected, (1...80).contains(count), count == classNames.count, inputSize == [640, 640],
               inputShape == [1, 3, 640, 640], outputShape == [1, 4 + classNames.count, 8400],
               !nmsEmbedded, inputName == "image_tensor", outputName == "detections", format == "mlprogram",
               computePrecision == "FLOAT16", minimumDeploymentTarget == "iOS18", ioDtype == "float32",

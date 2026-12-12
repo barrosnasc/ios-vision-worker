@@ -4,21 +4,33 @@ actor StreamSession {
     typealias Execute = @Sendable (Data, UUID, PipelineSelection) async throws -> JobResponse
     private let execute: Execute
     private let activeModels: @Sendable () async -> [String]
+    private let pipelineSteps: @Sendable () async -> Set<String>
+    private let dynamicModelsProvider: @Sendable () async -> [String: String]
     private let send: @Sendable (Data) -> Void
     private let sessionID = UUID()
     private var configuration: StreamConfiguration?
     private var buffer: StreamBuffer?
     private var task: Task<Void, Never>?
     private var closed = false
+    private var configuring = false
+    private var dynamicSteps: Set<String> = []
+    private var dynamicModels: [String: String] = [:]
 
     init(worker: WorkerService, send: @escaping @Sendable (Data) -> Void) {
         self.execute = { data, id, selection in try await worker.run(imageData: data, id: id, selection: selection) }
         self.activeModels = { await worker.residentModels() }
+        self.pipelineSteps = {
+            let modules = await worker.moduleRegistry.list()
+            return Set(modules.filter { $0.source == "dynamic" && $0.kind == .pipeline }.compactMap(\.entryStep))
+        }
+        self.dynamicModelsProvider = { await worker.modelSelectionKinds() }
         self.send = send
     }
     init(execute: @escaping Execute, activeModels: @escaping @Sendable () async -> [String] = { [] },
+         pipelineSteps: @escaping @Sendable () async -> Set<String> = { [] },
+         dynamicModels: @escaping @Sendable () async -> [String: String] = { [:] },
          send: @escaping @Sendable (Data) -> Void) {
-        self.execute = execute; self.activeModels = activeModels; self.send = send
+        self.execute = execute; self.activeModels = activeModels; self.pipelineSteps = pipelineSteps; self.dynamicModelsProvider = dynamicModels; self.send = send
     }
     func disconnect() { closed = true; buffer?.clear(); task?.cancel(); task = nil }
     func receive(opcode: UInt8, payload: Data) async {
@@ -26,9 +38,16 @@ actor StreamSession {
         var frameID: UInt64?
         do {
             if opcode == 1 {
-                guard configuration == nil else { throw StreamFailure(code: "already_configured") }
+                guard configuration == nil, !configuring else { throw StreamFailure(code: "already_configured") }
+                configuring = true
+                defer { configuring = false }
                 let config = try JSONDecoder().decode(StreamConfiguration.self, from: payload)
-                try config.validate()
+                let steps = await pipelineSteps()
+                let availableModels = await dynamicModelsProvider()
+                guard !closed else { return }
+                try config.validate(dynamicSteps: steps, dynamicModels: availableModels)
+                dynamicSteps = steps
+                dynamicModels = availableModels
                 configuration = config
                 buffer = StreamBuffer(mode: config.mode, capacity: config.max_in_flight)
                 let models = await activeModels()
@@ -47,7 +66,7 @@ actor StreamSession {
                 else { error(frame.id, code: "frame_not_found") }
                 return
             }
-            _ = try configuration.selection(for: frame)
+            _ = try configuration.selection(for: frame, dynamicSteps: dynamicSteps, dynamicModels: dynamicModels)
             try buffer?.offer(frame)
             startIfNeeded()
         } catch let failure as StreamFailure { error(frameID, code: failure.code, retryable: failure.retryable) }
@@ -57,10 +76,12 @@ actor StreamSession {
     private func startIfNeeded() {
         guard !closed, task == nil, let frame = buffer?.active, let configuration else { return }
         let execute = self.execute
+        let dynamicSteps = self.dynamicSteps
+        let dynamicModels = self.dynamicModels
         task = Task { [weak self] in
             let result: Result<JobResponse, Error>
             do {
-                let selection = try configuration.selection(for: frame)
+                let selection = try configuration.selection(for: frame, dynamicSteps: dynamicSteps, dynamicModels: dynamicModels)
                 let output = try await execute(frame.image, UUID(), selection)
                 try Task.checkCancellation()
                 result = .success(output)
@@ -89,6 +110,7 @@ actor StreamSession {
                 let frame_id: UInt64; let sent_at_ms: UInt64; let credits: Int; let dropped_since_last: Int
                 let model_role: String; let detections: [Detection]?; let cascade_detections: [Cascade]?
                 let embedding: [Float]?; let timings: [String: Double]
+                let plugin_outputs: [WasmPluginOutput]?
             }
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - frame.receivedAt) / 1_000_000
             let localWait = max(0, elapsed - output.metrics.totalMS)
@@ -98,7 +120,8 @@ actor StreamSession {
                 cascade_detections: output.cascadeDetections?.map { Cascade(parent_index: $0.parentIndex, detections: detections($0.detections)) },
                 embedding: output.embeddings[configuration!.model_role]?.vector,
                 timings: ["queue_ms": output.metrics.queueWaitMS + localWait, "decode_ms": output.metrics.decodeMS,
-                    "inference_ms": output.metrics.inferMS, "postprocess_ms": output.metrics.postprocessMS, "total_ms": elapsed]))
+                    "inference_ms": output.metrics.inferMS, "postprocess_ms": output.metrics.postprocessMS, "total_ms": elapsed],
+                plugin_outputs: output.pluginOutputs))
         case .failure(let failure):
             if let rejection = failure as? WorkerRejection {
                 error(frame.id, code: rejection.code == "conserving" ? "conserving_resources" : rejection.code, retryable: true, dropped: dropped)

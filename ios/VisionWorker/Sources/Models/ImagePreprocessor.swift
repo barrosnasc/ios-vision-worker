@@ -99,14 +99,20 @@ enum ImagePreprocessor {
         return tensor
     }
 
-    private static func coefficients(input: Int, output: Int) -> [(Int, [Int64])] {
-        let scale = Double(input) / Double(output), filterScale = max(1, scale), support = 3 * filterScale
+    private static func coefficients(input: Int, output: Int, bicubic: Bool = false) -> [(Int, [Int64])] {
+        let scale = Double(input) / Double(output), filterScale = max(1, scale), support = (bicubic ? 2.0 : 3.0) * filterScale
         func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(x * .pi) / (x * .pi) }
         return (0..<output).map { position in
             let center = (Double(position) + 0.5) * scale
             let lower = max(0, Int(center - support + 0.5)), upper = min(input, Int(center + support + 0.5))
             var weights = (lower..<upper).map { index -> Double in
                 let x = (Double(index) - center + 0.5) / filterScale
+                if bicubic {
+                    let a = abs(x)
+                    if a < 1 { return ((1.5 * a - 2.5) * a) * a + 1 }
+                    if a < 2 { return ((-0.5 * a + 2.5) * a - 4) * a + 2 }
+                    return 0
+                }
                 return abs(x) < 3 ? sinc(x) * sinc(x / 3) : 0
             }
             let sum = weights.reduce(0, +)
@@ -115,10 +121,10 @@ enum ImagePreprocessor {
         }
     }
 
-    static func resize(_ image: RGBImage, width: Int, height: Int) -> RGBImage {
+    static func resize(_ image: RGBImage, width: Int, height: Int, bicubic: Bool = false) -> RGBImage {
         var intermediate = image
         if image.width != width {
-            let weights = coefficients(input: image.width, output: width)
+            let weights = coefficients(input: image.width, output: width, bicubic: bicubic)
             var pixels = [UInt8](repeating: 0, count: width * image.height * 3)
             for y in 0..<image.height { for x in 0..<width { for c in 0..<3 {
                 let (start, values) = weights[x]
@@ -129,7 +135,7 @@ enum ImagePreprocessor {
             intermediate = RGBImage(width: width, height: image.height, pixels: pixels)
         }
         guard intermediate.height != height else { return intermediate }
-        let weights = coefficients(input: intermediate.height, output: height)
+        let weights = coefficients(input: intermediate.height, output: height, bicubic: bicubic)
         var pixels = [UInt8](repeating: 0, count: width * height * 3)
         for y in 0..<height { for x in 0..<width { for c in 0..<3 {
             let (start, values) = weights[y]

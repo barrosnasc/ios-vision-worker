@@ -8,7 +8,7 @@ struct PipelineInput: Sendable {
     let selection: PipelineSelection
     let jobID: UUID
 
-    static func parse(_ request: HTTPRequest) throws -> Self {
+    static func parse(_ request: HTTPRequest, dynamicSteps: Set<String> = [], dynamicModels: [String: String] = [:]) throws -> Self {
         var fields = request.query
         var image = request.body
         var imageType = request.headers["content-type"] ?? ""
@@ -71,10 +71,10 @@ struct PipelineInput: Sendable {
         guard !image.isEmpty else { throw InferenceError(code: "empty_image", message: "Envie uma imagem no corpo.", status: 400) }
         guard image.count <= HTTPRequestParser.maximumBodyBytes else { throw InferenceError(code: "body_too_large", message: "Limite de imagem: 12 MiB.", status: 413) }
         if let role = fields["model_role"] {
-            guard YOLOMetadata.roles.contains(role), fields["models"] == nil else { throw invalid("model_role requer um role YOLO e não pode coexistir com models.") }
+            guard (YOLOMetadata.roles.contains(role) || dynamicModels[role] == "yolo"), fields["models"] == nil else { throw invalid("model_role requer um role YOLO e não pode coexistir com models.") }
             fields["models"] = role
         }
-        var selection = try PipelineSelection.parse(models: fields["models"], steps: fields["steps"])
+        var selection = try PipelineSelection.parse(models: fields["models"], steps: fields["steps"], dynamicSteps: dynamicSteps, dynamicModels: dynamicModels)
         if let value = fields["conf_threshold"] {
             guard let number = Double(value) else { throw invalid("conf_threshold deve ser numérico.") }
             selection.detectionOptions.confidence = number
@@ -96,7 +96,7 @@ struct PipelineInput: Sendable {
         }
         try selection.detectionOptions.validate()
         if ["conf_threshold", "iou_threshold", "compute_units", "class_agnostic", "fallback_cpu"].contains(where: { fields[$0] != nil }),
-           !selection.models.contains(where: YOLOMetadata.roles.contains) { throw invalid("Parâmetros YOLO requerem modelo YOLO.") }
+           !selection.models.contains(where: { YOLOMetadata.roles.contains($0) || dynamicModels[$0] == "yolo" }) { throw invalid("Parâmetros YOLO requerem modelo YOLO.") }
         var options = ThumbnailOptions()
         if let value = fields["thumb_max_size"] {
             guard let size = Int(value) else { throw invalid("thumb_max_size deve ser inteiro.") }

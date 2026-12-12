@@ -14,25 +14,26 @@ struct StreamConfiguration: Codable, Sendable {
     var iou_threshold: Double? = nil
     var max_in_flight: Int = 2
 
-    func validate() throws {
+    func validate(dynamicSteps: Set<String> = [], dynamicModels: [String: String] = [:]) throws {
         guard type == "configure", ["latest", "fifo"].contains(mode),
-              ["vehicle_full", "plate_full3", "yolo11n", "siglip", "dino", "ccip"].contains(model_role),
+              (["vehicle_full", "plate_full3", "yolo11n", "siglip", "dino", "ccip"].contains(model_role) || dynamicSteps.contains(model_role) || dynamicModels[model_role] == "yolo" || dynamicModels[model_role]?.hasPrefix("gguf_embedding:") == true),
               (1...2).contains(max_in_flight),
               cascade_role == nil || (YOLOMetadata.roles.contains(model_role) && YOLOMetadata.roles.contains(cascade_role!)) else {
             throw StreamFailure(code: "invalid_configuration")
         }
-        if !YOLOMetadata.roles.contains(model_role), conf_threshold != nil || iou_threshold != nil {
+        if !YOLOMetadata.roles.contains(model_role) && dynamicModels[model_role] != "yolo", conf_threshold != nil || iou_threshold != nil {
             throw StreamFailure(code: "invalid_configuration")
         }
         try DetectionOptions(confidence: conf_threshold ?? 0.25, iou: iou_threshold ?? 0.45).validate()
     }
-    func selection(for frame: StreamFrame) throws -> PipelineSelection {
-        var selection = try PipelineSelection.parse(models: model_role, steps: nil)
+    func selection(for frame: StreamFrame, dynamicSteps: Set<String> = [], dynamicModels: [String: String] = [:]) throws -> PipelineSelection {
+        var selection = try PipelineSelection.parse(models: model_role, steps: nil, dynamicSteps: dynamicSteps, dynamicModels: dynamicModels)
+        selection.streamPipelineOnly = !selection.wasmSteps.isEmpty
         struct Overrides: Decodable { var conf_threshold: Double?; var iou_threshold: Double? }
         if !frame.metadata.isEmpty {
             let object = try JSONSerialization.jsonObject(with: frame.metadata) as? [String: Any] ?? [:]
             guard Set(object.keys).isSubset(of: ["conf_threshold", "iou_threshold"]),
-                  object.isEmpty || YOLOMetadata.roles.contains(model_role) else { throw StreamFailure(code: "unsupported_override") }
+                  object.isEmpty || YOLOMetadata.roles.contains(model_role) || dynamicModels[model_role] == "yolo" else { throw StreamFailure(code: "unsupported_override") }
         }
         let overrides = frame.metadata.isEmpty ? nil : try JSONDecoder().decode(Overrides.self, from: frame.metadata)
         selection.detectionOptions.confidence = overrides?.conf_threshold ?? conf_threshold ?? 0.25

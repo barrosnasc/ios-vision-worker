@@ -310,25 +310,30 @@ actor OLEDUIRenderer {
     static let maximumTextLength = 80
     private let moduleURL: URL
     private let bundledModule: URL?
+    private let registry: WasmModuleRegistry?
 
     init(moduleURL: URL = URL.documentsDirectory.appending(path: "ui.wasm"),
-         bundledModule: URL? = Bundle.main.url(forResource: "ui", withExtension: "wasm")) {
+         bundledModule: URL? = Bundle.main.url(forResource: "ui", withExtension: "wasm"),
+         registry: WasmModuleRegistry? = nil) {
         self.moduleURL = moduleURL
         self.bundledModule = bundledModule
+        self.registry = registry
     }
 
     /// ABI: alloc(i32 size) -> i32; render_ui(i32 input_ptr, i32 input_len) -> i64.
     /// The i64 packs output_ptr in its high 32 bits and output_len in its low 32 bits.
     /// Both input and output are UTF-8 JSON in the module's exported `memory`.
-    func render(_ input: OLEDUIInput) -> OLEDLayout? { renderDetailed(input).layout }
+    func render(_ input: OLEDUIInput) async -> OLEDLayout? { await renderDetailed(input).layout }
 
-    func renderDetailed(_ original: OLEDUIInput) -> HUDRenderResult {
+    func renderDetailed(_ original: OLEDUIInput) async -> HUDRenderResult {
+        let dynamic = await registry?.dynamicData(id: "ui")
         let local = FileManager.default.fileExists(atPath: moduleURL.path)
-        guard let url = local ? moduleURL : bundledModule else {
+        let url = local ? moduleURL : bundledModule
+        guard dynamic != nil || url != nil else {
             return HUDRenderResult(layout: nil, diagnostics: HUDDiagnostics(reason: "ui.wasm ausente"))
         }
-        var diagnostics = HUDDiagnostics(source: local ? "Documents/ui.wasm" : "bundle/ui.wasm")
-        guard let moduleData = Self.readBoundedModule(at: url) else {
+        var diagnostics = HUDDiagnostics(source: dynamic != nil ? "modules/ui" : (local ? "Documents/ui.wasm" : "bundle/ui.wasm"))
+        guard let moduleData = dynamic ?? url.flatMap(Self.readBoundedModule), moduleData.count <= Self.maximumModuleBytes else {
             diagnostics.reason = "módulo ilegível / acima de 256 KiB"
             return HUDRenderResult(layout: nil, diagnostics: diagnostics)
         }

@@ -35,6 +35,13 @@ final class RequestImage: @unchecked Sendable {
 
     init(data: Data, metadata: ImageMetadata) { self.data = data; self.metadata = metadata }
 
+    /// An already decoded, job-scoped image supplied by the Wasm host.
+    init(image: CGImage, metadata: ImageMetadata) {
+        self.data = Data()
+        self.metadata = metadata
+        self.images = [1: image]
+    }
+
     func decoded(draftSize: Int?) throws -> CGImage {
         try lock.withLock {
             var factor = 1

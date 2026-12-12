@@ -345,6 +345,30 @@ jobs:
           cp build/jxl/toolchain.txt build/jxl-toolchain.txt
           scripts/build-jxl.sh "$GITHUB_WORKSPACE/build/jxl" --verify-only 2>&1 | tee build/jxl-transfer-verify.log
 
+      - name: Restore pinned GGUF runtime framework
+        id: gguf-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/gguf/llama.xcframework
+            build/gguf/REVISION
+            build/gguf/LICENSE-llama.cpp
+          key: gguf-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.codec.outputs.toolchain }}-${{ hashFiles('scripts/build-gguf.sh') }}
+
+      - name: Build GGUF runtime for iPhone and simulator
+        if: steps.gguf-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-gguf.sh build/gguf 2>&1 | tee build/gguf-build.log
+
+      - name: Save pinned GGUF runtime framework
+        if: steps.gguf-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/gguf/llama.xcframework
+            build/gguf/REVISION
+            build/gguf/LICENSE-llama.cpp
+          key: ${{ steps.gguf-cache.outputs.cache-primary-key }}
+
       - name: Set up Python for measured Core ML test fixtures
         uses: actions/setup-python@v5
         with:

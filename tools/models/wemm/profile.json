@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "backend": "llama.cpp",
+  "kind": "gguf_embedding",
+  "role": "wemm",
+  "model_id": "wemm-embedding-omni-0.9b-q8_0",
+  "revision": "ebd81b29209c4f40755ba8e252d88ac9ac1585c7",
+  "runtime_revision": "88aaf325a7026ac1127d0897394b0a3d6413dc2a",
+  "dimension": 1024,
+  "files": [
+    {
+      "name": "language-Q8_0.gguf",
+      "purpose": "language",
+      "bytes": 1268517216,
+      "sha256": "f37cbdb2a1f0b29364f41d606cce5ea73ae95db65caa948587821bab21023834"
+    },
+    {
+      "name": "mmproj.gguf",
+      "purpose": "vision",
+      "bytes": 204986688,
+      "sha256": "849e9e10dc96d2a71e71efcc0a54fc63d6926e9a11dde028e6dff126b5eda925"
+    }
+  ],
+  "prompt": "<|im_start|>user\n{media}<|im_end|>",
+  "add_special": true,
+  "parse_special": true,
+  "pooling": "last",
+  "compute": "cpu_only",
+  "context_tokens": 16384,
+  "batch_tokens": 512,
+  "threads": 4,
+  "load_allowance_bytes": 2300000000,
+  "preprocessing": {
+    "recipe": "rgb_bicubic_patch_v1",
+    "patch_multiple": 32,
+    "minimum_tokens": 64,
+    "maximum_tokens": 8192,
+    "exif_transpose": false
+  }
+}

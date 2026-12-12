@@ -24,6 +24,21 @@ final class HTTPRequestParserTests: XCTestCase {
         assertFailure("POST /pipelines/run HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", 400)
         assertFailure("POST /pipelines/run HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", 501)
         assertFailure("POST /pipelines/run HTTP/1.1\r\n\r\n", 411)
+        assertFailure("PUT /modules/ui HTTP/1.1\r\n\r\n", 411)
+    }
+
+    func testModuleRollbackAllowsEmptyPOSTWithoutContentLength() throws {
+        var parser = HTTPRequestParser()
+        let request = try XCTUnwrap(parser.append(Data("POST /modules/ui/rollback HTTP/1.1\r\n\r\n".utf8)))
+        XCTAssertTrue(request.body.isEmpty)
+    }
+
+    func testPutAcceptsFragmentedBinaryBodyWithContentLength() throws {
+        var parser = HTTPRequestParser()
+        XCTAssertNil(try parser.append(Data("PUT /modules/ui HTTP/1.1\r\nContent-Length: 3\r\n\r\n".utf8)))
+        let request = try XCTUnwrap(parser.append(Data([0, 255, 1])))
+        XCTAssertEqual(request.method, "PUT")
+        XCTAssertEqual(request.body, Data([0, 255, 1]))
     }
 
     func testRejectsOversizedInputBeforeReceivingBody() {

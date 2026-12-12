@@ -80,11 +80,15 @@ protocol ModelCache: Sendable {
     var observation: ModelObservation { get async }
     func reportActivity(_ phase: ExecutionPhase, model: String?)
     func releaseActiveModel() async
+    func invalidate(role: String) async
     func modelCatalog() async -> [YOLOModelStatus]
+    func ggufProfiles() async -> [GGUFModelProfile]
 }
 
 extension ModelCache {
+    func invalidate(role: String) async { await releaseActiveModel() }
     func modelCatalog() async -> [YOLOModelStatus] { [] }
+    func ggufProfiles() async -> [GGUFModelProfile] { [] }
     var activeModels: [String] { get async { await activeModel.map { [$0] } ?? [] } }
     var observation: ModelObservation { get async {
         ModelObservation(activeModel: await activeModel, activeModels: await activeModels)

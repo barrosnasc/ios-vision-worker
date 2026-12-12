@@ -142,6 +142,73 @@ semana**. Este projeto usa um bundle ID e nenhuma extensão. Renove antes dos
 [App IDs](https://faq.altstore.io/altstore-classic/app-ids) e
 [renovação](https://faq.altstore.io/altstore-classic/your-altstore).
 
+## Registro de módulos Wasm pela LAN
+
+O registro aceita binários com até 12 MiB, usando `PUT` com o `.wasm` bruto no
+corpo e um JSON compacto no cabeçalho `X-Module-Manifest`. Os cabeçalhos HTTP
+continuam limitados a 16 KiB. O manifesto contém `id`, `kind` (`ui`, `analyzer`
+ou `pipeline`), `abi_version` (1), `version`, `sha256`, `requires` e, para
+analyzers/pipelines, `entry_step`. O ID usa letras ASCII minúsculas, dígitos,
+`_` e `-`, com até 64 caracteres. Para `ui`, `requires` deve ser vazio.
+
+```bash
+API=http://192.168.1.50:8085
+WASM=build/wasm/ui.wasm
+HASH=$(sha256sum "$WASM" | cut -d ' ' -f 1)
+MANIFEST=$(jq -cn --arg sha "$HASH" \
+  '{id:"ui",kind:"ui",abi_version:1,version:"1.0.0",sha256:$sha,requires:[]}')
+curl --fail-with-body -sS -X PUT "$API/modules/ui" \
+  -H 'Content-Type: application/wasm' -H "X-Module-Manifest: $MANIFEST" \
+  --data-binary "@$WASM"
+curl --fail-with-body -sS "$API/modules" | jq .
+curl --fail-with-body -sS -X POST "$API/modules/ui/rollback"
+curl --fail-with-body -sS -X DELETE "$API/modules/ui"
+```
+
+O armazenamento em Application Support mantém os pares atual e anterior numa
+geração imutável; a publicação troca o ponteiro da geração em uma operação.
+O módulo dinâmico `ui` tem prioridade sobre `Documents/ui.wasm` e o bundle;
+uma falha de renderização usa a interface nativa. O limite existente de 256 KiB
+para renderizar a UI continua em vigor. A remoção retorna à busca anterior.
+
+O upload verifica o hash e faz parsing com WasmKit 0.2.2, sem executar a
+função `start` nem vincular imports. Para analyzers e pipelines, aceita apenas
+imports de funções conhecidas do namespace `vision_v1`; essa verificação não
+garante que suas assinaturas sejam compatíveis. Portanto, aceitar o upload não garante que
+o módulo possa ser instanciado ou executado. O runtime atual não impõe timeout
+de instruções: instale apenas módulos confiáveis. Os `entry_step` dinâmicos de
+analyzers/pipelines aparecem em `supported_steps` para descoberta e podem ser
+selecionados nos endpoints de pipeline.
+O fluxo existente de `analyze.wasm` permanece inalterado.
+
+O runner isolado da ABI `vision_v1` usa `run(i32) -> i32` e uma memória
+exportada como `memory`. O argumento de `run` é o handle da imagem inicial,
+ou zero quando não há imagem; `host_read_input` recebe os bytes de entrada e
+`host_write_output` define os bytes retornados ao host. O payload e a saída
+são limitados a 64 KiB, o log a 1 KiB e a memória Wasm a 4 MiB. Os retornos
+negativos são `-1` memória inválida, `-2` capacidade insuficiente, `-3` handle
+inválido, `-4` prazo/cancelamento e `-6` argumento
+inválido; `-7` indica falha do backend nativo. As chamadas de YOLO e embeddings
+usam a fila e o cache Core ML existentes, e JPEG XL usa o encoder libjxl. Calls que acessam memória durante
+`start` retornam `-1`, pois a memória exportada só fica disponível após a
+instanciação. O timeout é cooperativo: código Wasm que não chama o host pode
+continuar executando além do prazo; o slot só pode ser liberado após seu retorno.
+
+Para executar um step publicado, envie a imagem normalmente e informe o
+`entry_step` na query. O JSON retornado contém `plugin_outputs`, com `step`,
+`module` e `output_base64` para cada módulo executado. O payload de entrada do
+módulo contém `step` e `image`; a imagem permanece nativa no handle passado a
+`run`. A saída final por `host_write_output` tem limite de 64 KiB.
+
+```bash
+curl --fail-with-body -sS "$API/pipelines/run?steps=custom" \
+  -H 'Content-Type: image/jpeg' --data-binary @foto.jpg | jq .
+```
+
+No WebSocket v1, um módulo de tipo `pipeline` pode ser selecionado no campo
+`model_role` da mensagem `configure`. Seu resultado aparece em `plugin_outputs`;
+erros `wasm_trap` e `wasm_timeout` devolvem os créditos do frame à sessão.
+
 ## Usar e testar na LAN
 
 Deixe o app aberto em primeiro plano, na mesma LAN do computador. A tela mostra
@@ -704,8 +771,8 @@ em espera e consulte o estado antes de cancelar um job pendente.
 
 ### Personalizar a tela OLED com `ui.wasm`
 
-O IPA 0.3.0 (10) inclui o **HUD 2** em `bundle/ui.wasm`. Uma cópia em
-`Documents/ui.wasm` continua tendo prioridade; substitua a cópia antiga pelo
+O IPA 0.3.0 (10) inclui o **HUD 2** em `bundle/ui.wasm`. Na ausência de módulo
+dinâmico `ui`, uma cópia em `Documents/ui.wasm` tem prioridade; substitua a cópia antiga pelo
 artefato `VisionWorker-Wasm/ui.wasm` ou remova-a para usar o módulo do IPA.
 A tela **Rede** identifica origem, revisão e prefixo SHA-256 do módulo. Ausência,
 trap, ABI/JSON inválido ou limites excedidos ativam a apresentação nativa com
@@ -1400,3 +1467,137 @@ preservando os 117 existentes (137 no total). O gate macOS exige todos antes do
 Release sem assinatura. Testes portáveis com dependências Apple substituídas
 não comprovam comportamento do Network.framework/Core ML no iPhone; a paridade
 de produção continua dependendo de medições reais no dispositivo.
+
+### Modelos Core ML dinâmicos via LAN
+
+O endpoint `PUT /models/<role>` recebe o ZIP como corpo binário e o cabeçalho
+`X-Model-Metadata` como JSON em uma única linha. O SHA-256 é calculado sobre o
+ZIP inteiro. O servidor compila o pacote no aparelho, espera o job ativo terminar
+antes de iniciar e suspende o despacho de novos jobs durante a operação. A geração
+anterior permanece disponível para rollback. O limite atual é **12 MiB para o ZIP**;
+pacotes maiores são recusados pelo servidor HTTP.
+
+Para preservar os contratos de pré-processamento e validação existentes, coloque
+os arquivos auxiliares na raiz do ZIP ao lado de `model.mlpackage`: para YOLO,
+`metadata.json` e `labels.json` gerados junto do modelo; para embeddings,
+`manifest.json` certificado por paridade ONNX/Core ML >= 0,999. O upload rejeita
+arquivos auxiliares ausentes ou incompatíveis antes de promover o pacote. Os embeddings continuam restritos aos perfis existentes
+`siglip`, `dino` e `ccip`; novos YOLOs precisam seguir o contrato de tensor 640×640,
+saída de 8400 candidatos e até 80 classes. O registro não certifica os pesos.
+
+Exemplo no Linux, executado no diretório que contém `model.mlpackage`,
+`metadata.json` e `labels.json` do `vehicle_full`:
+
+```sh
+WORKER=http://192.168.1.10:8085
+ROLE=vehicle_full
+zip -qr model-upload.zip model.mlpackage metadata.json labels.json
+SHA=$(sha256sum model-upload.zip | cut -d ' ' -f 1)
+META=$(python3 -c 'import json,sys; print(json.dumps({"role":sys.argv[1],"kind":"yolo","weight_class":"light","sha256":sys.argv[2]},separators=(",", ":")))' "$ROLE" "$SHA")
+curl --fail-with-body -X PUT "$WORKER/models/$ROLE" \
+  -H 'Content-Type: application/zip' -H "X-Model-Metadata: $META" \
+  --data-binary @model-upload.zip
+curl --fail-with-body "$WORKER/models"
+curl --fail-with-body -X POST "$WORKER/models/$ROLE/rollback"
+curl --fail-with-body -X DELETE "$WORKER/models/$ROLE"
+```
+
+Para embeddings, substitua os arquivos auxiliares por `manifest.json` e use
+`"kind":"embedding","weight_class":"heavy"`. A compilação pode ser recusada
+com `503 conserving_resources` sob pressão térmica ou de memória. Como o worker
+é destinado a uma LAN confiável, essas rotas não incluem autenticação nem TLS.
+
+## Backends de modelos por manifesto: GGUF/llama.cpp
+
+O app descobre `Documents/models/<role>/profile.json` em uma fila de catálogo
+fora da main thread. Não existe lista de nomes GGUF no Swift/C++: modelo,
+dimensão, hashes, arquivos, prompt, pooling, CPU/Metal, contexto, threads,
+pré-processamento e reserva de memória são dados do perfil. `/models` lista os
+roles e `/health.supported_steps` anuncia os passos. Um pacote compatível novo
+não exige recompilar o IPA. Arquiteturas, modalidades ou receitas ainda não
+implementadas no backend exigem suporte explícito; um manifesto não transforma
+pesos arbitrários em modelos compatíveis.
+
+O backend `llama.cpp` está fixado em
+`88aaf325a7026ac1127d0897394b0a3d6413dc2a`, com libmtmd compilada pelo CI para
+iPhone/simulador. A chamada é nativa no mesmo app, sem processo auxiliar.
+`kind=gguf_embedding` aceita linguagem + projetor de visão, saída de 1–8192
+componentes, pooling last/mean/cls e a receita `rgb_bicubic_patch_v1`. A assinatura
+real de saída deve coincidir com o manifesto. As capacidades efetivas também
+dependem da arquitetura suportada pelo llama.cpp/mtmd fixado. Perfis incompatíveis,
+pesos ausentes, hashes divergentes ou falhas de execução retornam erro explícito;
+não há troca automática por outro modelo ou espaço vetorial.
+
+Instale os dois pesos e publique `profile.json` por último. O instalador opcional
+usa `pymobiledevice3`, verifica SHA-256 local e transfere via AFC para um app já
+instalado; informe o bundle ID real após assinatura do AltStore:
+
+```sh
+python tools/install_gguf_profile.py \
+  --profile tools/models/wemm/profile.json --source /diretorio/dos/gguf \
+  --bundle-id ID_REAL_DO_APP
+```
+
+O endpoint ZIP `/models/<role>` continua dedicado a Core ML e limitado a 12 MiB;
+GGUF usa a instalação de arquivos no Documents. Não envie pesos GGUF por esse
+endpoint. A descoberta não carrega pesos. A carga verifica os arquivos por
+leitura incremental e SHA-256, em fila utility. Copie uma variante diferente
+para outro role; não substitua arquivos de um modelo carregado.
+
+O cache GGUF é pesado e exclusivo com os residentes Core ML. Cancelamento e
+invalidação sinalizam a operação nativa e aguardam sua saída; etapas do encoder
+visual podem terminar antes de observar o cancelamento. A FIFO nunca é liberada
+antecipadamente. O host revalida recursos antes da carga/preparo/inferência;
+o teto de processo continua sujeito ao iOS. A reserva do perfil não é uma
+medição de RAM. Histórico não guarda vetores, pixels ou os pesos.
+
+A EMA inclui o digest do perfil, isolando variantes, parâmetros e backends.
+`active_model` só muda após carga real. `model_status=gguf_device_unverified`
+identifica ausência de certificação no aparelho; `coreml_verified` não certifica
+GGUF. CPU/Metal vêm do perfil, sem fallback silencioso.
+
+### Primeiro pacote: WeMM Omni 0.9B
+
+O perfil em `tools/models/wemm/profile.json` fixa os mesmos GGUF oficiais do
+cliente Elixir: `language-Q8_0.gguf` (1.268.517.216 bytes) e `mmproj.gguf`
+(204.986.688 bytes, F16), revisão
+`ebd81b29209c4f40755ba8e252d88ac9ac1585c7`. O vetor completo tem 1024 dimensões,
+normalizado por L2. O prompt, EOS especial e pooling last preservam o contrato
+GGUF. A receita segue o helper Pillow do cliente: RGB, bicúbico, múltiplos de
+32, 64–8192 tokens visuais e **sem transposição EXIF** nesse perfil. O decoder
+ImageIO ainda precisa ser comparado no iPhone com imagens reais.
+
+```sh
+curl --fail-with-body -H 'Content-Type: image/jpeg' --data-binary @foto.jpg \
+  'http://IP_DO_IPHONE:8085/pipelines/run?models=wemm&steps=wemm'
+```
+
+A resposta usa `embeddings.wemm.model=wemm-embedding-omni-0.9b-q8_0`, vetor
+1024d, `executed_models`, medições reais e eventos do cache. Estimativa e jobs
+usam as rotas existentes. WebSocket também aceita o role descoberto no configure.
+A integração inicial processa imagens; texto/áudio/vídeo não são novos tipos de
+job neste backend.
+
+| Variante oficial | Formato/runtime de referência | Relação com o iPhone |
+| --- | --- | --- |
+| BF16 original | Safetensors, Transformers/PyTorch | Não é um pacote Core ML; requer conversão e validação próprias para outro backend |
+| FP8 | Safetensors, FFN E4M3FN com escalas e operações CUDA FP8 | O runtime oficial exige GPU CUDA compatível; não é carregado diretamente pelo iOS |
+| GGUF Q8_0 | llama.cpp, linguagem quantizada e projetor F16 | Backend nativo integrado neste app; pesos são externos |
+
+Fontes: [BF16](https://huggingface.co/tencent/WeMM-Embedding-Omni-0.9B),
+[FP8](https://huggingface.co/tencent/WeMM-Embedding-Omni-0.9B-FP8),
+[GGUF](https://huggingface.co/tencent/WeMM-Embedding-Omni-0.9B-GGUF).
+Quantização pode mudar os vetores. Benchmarks BF16 do fornecedor não certificam
+FP8/GGUF nem performance/paridade no iPhone.
+
+Compare os mesmos arquivos com o servidor GGUF de referência:
+
+```sh
+python tools/compare_wemm.py --worker http://IP_DO_IPHONE:8085 \
+  --reference http://127.0.0.1:8091 --output build/wemm-device-parity.json \
+  foto.jpg orientada.jpg desenho.png
+```
+
+O relatório contém hashes e métricas, sem vetores/imagens. O limite padrão de
+cosseno é 0,999. `--native-library` permite testar a ponte C++ no host antes do
+build Apple; esse teste não substitui a medição com ImageIO e o runtime no iPhone.

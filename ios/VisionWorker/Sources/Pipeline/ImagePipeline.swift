@@ -1,5 +1,35 @@
 import Foundation
 import ImageIO
+import CoreGraphics
+
+struct WasmPluginOutput: Codable, Sendable {
+    let step: String
+    let module: String
+    let outputBase64: String
+    enum CodingKeys: String, CodingKey { case step, module, outputBase64 = "output_base64" }
+}
+
+private final class VisionInferenceTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var models: [String] = []
+    private var summary = InferenceSummary()
+    func record(models: [String], summary: InferenceSummary) {
+        lock.withLock {
+            self.models += models
+            self.summary.decodeMS += summary.decodeMS; self.summary.loadMS += summary.loadMS
+            self.summary.inferMS += summary.inferMS; self.summary.cacheEvents += summary.cacheEvents
+        }
+    }
+    func merge(into original: InferenceResult?) -> InferenceResult? {
+        lock.withLock {
+            guard !models.isEmpty || !summary.cacheEvents.isEmpty else { return original }
+            var result = original ?? InferenceResult()
+            result.executedModels += models; result.decodeMS += summary.decodeMS
+            result.loadMS += summary.loadMS; result.inferMS += summary.inferMS; result.cacheEvents += summary.cacheEvents
+            return result
+        }
+    }
+}
 
 struct ImageMetadata: Codable, Sendable {
     let width: Int
@@ -30,11 +60,12 @@ struct PipelineExecutionFailure: Error {
 struct PipelineOutput: Sendable {
     let image: ImageMetadata
     let metadataMS: Double
-    let wasm: WasmStepResult
+    var wasm: WasmStepResult
     var inference: InferenceResult? = nil
     var thumbnail: ThumbnailResult? = nil
     var thumbnailMS: Double = 0
     var imageDecodeCount: Int = 0
+    var pluginOutputs: [WasmPluginOutput]? = nil
 }
 
 protocol ImagePipeline: Sendable {
@@ -63,10 +94,13 @@ struct ImageIOPipeline: ImagePipeline {
     let wasm: any WasmRuntime
     let inference: (any ImageInference)?
     let thumbnails: any ThumbnailRendering
+    let registry: WasmModuleRegistry?
+    let wasmDeadline: @Sendable () -> Date
 
     init(wasm: any WasmRuntime = MetadataWasmRuntime(), inference: (any ImageInference)? = nil,
-         thumbnails: any ThumbnailRendering = JXLThumbnailRenderer()) {
-        self.wasm = wasm; self.inference = inference; self.thumbnails = thumbnails
+         thumbnails: any ThumbnailRendering = JXLThumbnailRenderer(), registry: WasmModuleRegistry? = nil,
+         wasmDeadline: @escaping @Sendable () -> Date = { Date().addingTimeInterval(10) }) {
+        self.wasm = wasm; self.inference = inference; self.thumbnails = thumbnails; self.registry = registry; self.wasmDeadline = wasmDeadline
     }
 
     func supportedSteps() async -> [String] {
@@ -142,6 +176,90 @@ struct ImageIOPipeline: ImagePipeline {
                     guard let inference else { throw InferenceError(code: "inference_unavailable", message: "Runner Core ML ausente.", status: 503) }
                     output.inference = try await inference.run(imageData: imageData, metadata: metadata, selection: selection.modelSelection, shared: shared)
                 }
+                if !selection.wasmSteps.isEmpty {
+                    guard let registry else { throw InferenceError(code: "unsupported_step", message: "Registro Wasm ausente.", status: 400) }
+                    guard metadata.width > 0, metadata.height > 0, metadata.width <= 40_000_000 / metadata.height else {
+                        throw InferenceError(code: "image_too_large", message: "Pipeline Wasm limitado a 40 megapixels.")
+                    }
+                    let visionTrace = VisionInferenceTrace()
+                    defer { output.inference = visionTrace.merge(into: output.inference) }
+                    let nativeImage: CGImage
+                    if selection.rawRGB {
+                        guard let provider = CGDataProvider(data: imageData as CFData),
+                              let image = CGImage(width: metadata.width, height: metadata.height, bitsPerComponent: 8,
+                                  bitsPerPixel: 24, bytesPerRow: metadata.width * 3, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
+                                  decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { throw PipelineError.invalidImage }
+                        nativeImage = image
+                    } else {
+                        nativeImage = try shared.decoded(draftSize: nil)
+                    }
+                    var dependencies = VisionV1Dependencies()
+                    if let runner = inference as? CoreMLRunner {
+                        dependencies.runYOLO = { role, image, orientation, confidence, iou, cancelled in
+                            let result: InferenceResult
+                            do { result = try runner.runVision(role: role, image: image, orientation: orientation, confidence: confidence, iou: iou, isCancelled: cancelled) }
+                            catch let failure as InferenceExecutionFailure {
+                                visionTrace.record(models: failure.executedModels, summary: failure.summary ?? InferenceSummary())
+                                throw failure.cause
+                            }
+                            visionTrace.record(models: result.executedModels, summary: result.summary)
+                            struct Payload: Encodable { let modelRole: String; let detections: [ObjectDetection] }
+                            let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
+                            return try encoder.encode(Payload(modelRole: role, detections: result.detections ?? []))
+                        }
+                        dependencies.runEmbedding = { role, image, orientation, cancelled in
+                            let result: InferenceResult
+                            do { result = try runner.runVision(role: role, image: image, orientation: orientation, isCancelled: cancelled) }
+                            catch let failure as InferenceExecutionFailure {
+                                visionTrace.record(models: failure.executedModels, summary: failure.summary ?? InferenceSummary())
+                                throw failure.cause
+                            }
+                            visionTrace.record(models: result.executedModels, summary: result.summary)
+                            guard let embedding = result.embeddings[role] else { throw VisionV1BackendError.unavailable }
+                            return try JSONEncoder().encode(embedding)
+                        }
+                    }
+                    struct Input: Encodable { let step: String; let image: ImageMetadata }
+                    var results: [WasmPluginOutput] = []
+                    let deadline = wasmDeadline()
+                    for step in selection.wasmSteps {
+                        try Task.checkCancellation()
+                        let module: RegisteredWasmStep
+                        do {
+                            guard let found = try await registry.module(forStep: step) else { throw InferenceError(code: "unsupported_step", message: "Módulo removido: \(step).", status: 400) }
+                            guard !selection.streamPipelineOnly || found.manifest.kind == .pipeline else {
+                                throw InferenceError(code: "unsupported_step", message: "O stream requer um módulo pipeline.", status: 400)
+                            }
+                            module = found
+                        } catch WasmRegistryError.ambiguousStep { throw InferenceError(code: "ambiguous_entry_step", message: "Mais de um módulo expõe \(step).", status: 409) }
+                        let payload = try JSONEncoder().encode(Input(step: step, image: metadata))
+                        output.wasm = WasmStepResult(engine: "WasmKit", status: "running", modules: output.wasm.modules + ["\(module.manifest.id).wasm"],
+                            durationMS: output.wasm.durationMS, analysis: output.wasm.analysis)
+                        let started = DispatchTime.now().uptimeNanoseconds
+                        defer {
+                            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                            output.wasm = WasmStepResult(engine: output.wasm.engine, status: output.wasm.status, modules: output.wasm.modules,
+                                durationMS: output.wasm.durationMS + elapsed, analysis: output.wasm.analysis)
+                        }
+                        do {
+                            let bytes = try await VisionV1HostABI(dependencies: dependencies).execute(wasm: module.wasmData, input: payload,
+                                image: VisionV1Image(image: nativeImage, format: metadata.format, orientation: metadata.orientation), deadline: deadline)
+                            results.append(WasmPluginOutput(step: step, module: module.manifest.id, outputBase64: bytes.base64EncodedString()))
+                            output.pluginOutputs = results
+                            output.wasm = WasmStepResult(engine: "WasmKit", status: "completed", modules: output.wasm.modules,
+                                durationMS: output.wasm.durationMS, analysis: output.wasm.analysis)
+                        } catch VisionV1Error.wasmTimeout {
+                            output.wasm = WasmStepResult(engine: "WasmKit", status: "timeout", modules: output.wasm.modules, durationMS: output.wasm.durationMS, analysis: output.wasm.analysis)
+                            throw InferenceError(code: "wasm_timeout", message: "Prazo ou cancelamento cooperativo do módulo Wasm.", status: 503)
+                        }
+                        catch VisionV1Error.wasmTrap(_) {
+                            output.wasm = WasmStepResult(engine: "WasmKit", status: "trap", modules: output.wasm.modules, durationMS: output.wasm.durationMS, analysis: output.wasm.analysis)
+                            throw InferenceError(code: "wasm_trap", message: "Falha no módulo Wasm.", status: 422)
+                        }
+                        catch VisionV1Error.conservingResources { throw InferenceError(code: "conserving_resources", message: "Memória ou temperatura indisponível.", status: 503) }
+                    }
+                }
                 if let cascade = selection.cascadeRole, var result = output.inference {
                     let parentDetections = result.detections ?? []
                     let cropDecodeStart = DispatchTime.now().uptimeNanoseconds
@@ -190,15 +308,15 @@ struct ImageIOPipeline: ImagePipeline {
                 summary.loadMS += failure.inferenceSummary?.loadMS ?? 0
                 summary.inferMS += failure.inferenceSummary?.inferMS ?? 0
                 summary.cacheEvents += failure.inferenceSummary?.cacheEvents ?? []
-                throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: wasmResult,
+                throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: output.wasm,
                     executedModels: (output.inference?.executedModels ?? []) + failure.executedModels,
                     inferenceSummary: summary, metadataMS: milliseconds)
             } catch let failure as InferenceExecutionFailure {
-                throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: wasmResult, executedModels: failure.executedModels,
+                throw PipelineExecutionFailure(cause: failure.cause, image: metadata, wasm: output.wasm, executedModels: failure.executedModels,
                                                inferenceSummary: failure.summary, metadataMS: milliseconds)
             } catch {
                 let duration = thumbnailStart.map { Double(DispatchTime.now().uptimeNanoseconds - $0) / 1_000_000 }
-                throw PipelineExecutionFailure(cause: error, image: metadata, wasm: wasmResult,
+                throw PipelineExecutionFailure(cause: error, image: metadata, wasm: output.wasm,
                     executedModels: output.inference?.executedModels ?? [], inferenceSummary: output.inference?.summary,
                     metadataMS: milliseconds, thumbnailMS: duration)
             }

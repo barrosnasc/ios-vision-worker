@@ -132,6 +132,7 @@ struct JobResponse: Codable, Sendable {
     var letterbox: LetterboxGeometry? = nil
     var cacheEvents: [SlotAccess] = []
     var cascadeDetections: [CascadeDetection]? = nil
+    var pluginOutputs: [WasmPluginOutput]? = nil
 }
 
 struct WorkerRejection: Error, Sendable {
@@ -223,6 +224,8 @@ actor WorkerService {
     }
 
     nonisolated let previews = PreviewBuffer()
+    nonisolated let moduleRegistry: WasmModuleRegistry
+    nonisolated let modelRegistry: DynamicModelRegistry
     private let pipeline: any ImagePipeline
     private let cache: any ModelCache
     private let sampleResources: @Sendable () -> ResourceSample
@@ -238,6 +241,7 @@ actor WorkerService {
     private var recentAccesses: [JobAccessTrace] = []
     private let maximumRecentJobs = 64
     private var draining = false
+    private var modelMaintenance = false
     private var accepting = false
     private var acceptingGeneration: UInt64 = 0
     private var completedJobs = 0
@@ -257,16 +261,20 @@ actor WorkerService {
         estimator: DurationEstimator = DurationEstimator(),
         maximumBudgetMS: Double? = (Bundle.main.object(forInfoDictionaryKey: "WorkerMaxBudgetMS") as? NSNumber)?.doubleValue,
         maximumWaitingJobs: Int = 2,
+        moduleRegistry: WasmModuleRegistry = .shared,
+        modelRegistry: DynamicModelRegistry = .shared,
         sampleResources: @escaping @Sendable () -> ResourceSample = ResourceMonitor.sample
     ) {
+        self.moduleRegistry = moduleRegistry
+        self.modelRegistry = modelRegistry
         self.estimator = estimator
         self.maximumBudgetMS = maximumBudgetMS
         if let pipeline {
             self.pipeline = pipeline
             self.cache = cache ?? EmptyModelCache()
         } else {
-            let runner = CoreMLRunner(resources: sampleResources)
-            self.pipeline = ImageIOPipeline(inference: runner)
+            let runner = CoreMLRunner(registry: modelRegistry, resources: sampleResources)
+            self.pipeline = ImageIOPipeline(inference: runner, registry: moduleRegistry)
             self.cache = runner
         }
         self.maximumWaitingJobs = max(1, maximumWaitingJobs)
@@ -297,7 +305,17 @@ actor WorkerService {
 
     func snapshot() async -> WorkerSnapshot {
         // Não fazer await entre a amostragem e a leitura dos campos mutáveis.
-        let supportedSteps = await pipeline.supportedSteps()
+        var supportedSteps = await pipeline.supportedSteps()
+        for profile in await cache.ggufProfiles() where !supportedSteps.contains(profile.role) {
+            supportedSteps.append(profile.role)
+        }
+        let modules = await moduleRegistry.list()
+        for module in modules where module.source == "dynamic" && module.kind != .ui {
+            if let step = module.entryStep, !supportedSteps.contains(step) { supportedSteps.append(step) }
+        }
+        for model in await modelRegistry.list() where model.kind == "yolo" {
+            if !supportedSteps.contains(model.role) { supportedSteps.append(model.role) }
+        }
         let catalog = await cache.modelCatalog()
         var observation = await cache.observation
         let sample = refreshState()
@@ -323,12 +341,84 @@ actor WorkerService {
 
     func residentModels() async -> [String] { await cache.activeModels }
 
+    func modelSelectionKinds() async -> [String: String] {
+        var result = Dictionary(uniqueKeysWithValues: await modelRegistry.list().map { ($0.role, $0.kind) })
+        for profile in await cache.ggufProfiles() where result[profile.role] == nil {
+            result[profile.role] = profile.selectionKind
+        }
+        return result
+    }
+
+    func modelList() async -> [DynamicModelSummary] {
+        let active = Set(await cache.activeModels)
+        var result = await modelRegistry.list().map { item in
+            DynamicModelSummary(role: item.role, kind: item.kind, weightClass: item.weightClass, sha256: item.sha256,
+                                source: item.source, loadedInCache: active.contains(item.role), hasRollback: item.hasRollback)
+        }
+        let existing = Set(result.map(\.role))
+        for profile in await cache.ggufProfiles() where !existing.contains(profile.role) {
+            result.append(DynamicModelSummary(role: profile.role, kind: profile.kind, weightClass: "heavy",
+                sha256: profile.digest, source: "documents", loadedInCache: active.contains(profile.role), hasRollback: false))
+        }
+        if let bundle = Bundle.main.resourceURL?.appending(path: "models") {
+            for role in YOLOMetadata.roles + ["siglip", "dino", "ccip"] where !existing.contains(role) {
+                let base = bundle.appending(path: role)
+                guard FileManager.default.fileExists(atPath: base.appending(path: "model.mlmodelc").path) else { continue }
+                let yolo = YOLOMetadata.roles.contains(role)
+                result.append(DynamicModelSummary(role: role, kind: yolo ? "yolo" : "embedding", weightClass: yolo ? "light" : "heavy",
+                    sha256: nil, source: "bundled", loadedInCache: active.contains(role), hasRollback: false))
+            }
+        }
+        return result.sorted { $0.role < $1.role }
+    }
+
+    private func beginModelMaintenance(role: String, compiling: Bool) async throws {
+        refreshState()
+        guard machine.state != .conserving else { throw WorkerRejection(code: "conserving_resources", message: "Recursos insuficientes para compilar o modelo.", retryAfter: 2) }
+        guard !modelMaintenance else { throw DynamicModelRegistryError.busy }
+        modelMaintenance = true
+        do {
+            while running != nil {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            try Task.checkCancellation()
+            refreshState()
+            guard machine.state != .conserving else { throw WorkerRejection(code: "conserving_resources", message: "Recursos insuficientes para compilar o modelo.", retryAfter: 2) }
+            if compiling { await cache.releaseActiveModel() }
+            else { await cache.invalidate(role: role) }
+            refreshState()
+            guard machine.state != .conserving else { throw WorkerRejection(code: "conserving_resources", message: "Recursos insuficientes para compilar o modelo.", retryAfter: 2) }
+        } catch {
+            endModelMaintenance()
+            throw error
+        }
+    }
+    private func endModelMaintenance() {
+        modelMaintenance = false
+        if !waiting.isEmpty && !draining { draining = true; Task { await drain() } }
+    }
+    func installModel(role: String, metadata: DynamicModelMetadata, data: Data) async throws -> DynamicModelSummary {
+        try await beginModelMaintenance(role: role, compiling: true)
+        defer { endModelMaintenance() }
+        return try await modelRegistry.install(role: role, metadata: metadata, zipData: data)
+    }
+    func rollbackModel(role: String) async throws -> DynamicModelSummary {
+        try await beginModelMaintenance(role: role, compiling: false)
+        defer { endModelMaintenance() }
+        return try await modelRegistry.rollback(role: role)
+    }
+    func removeModel(role: String) async throws {
+        try await beginModelMaintenance(role: role, compiling: false)
+        defer { endModelMaintenance() }
+        try await modelRegistry.remove(role: role)
+    }
+
     func releaseModels() async { await cache.releaseActiveModel() }
 
     private func estimateKey(inputBytes: Int, selection: PipelineSelection) -> EstimateKey {
         let profile = selection.profile + (selection.includesThumbnail ? ":\(selection.thumbnailOptions.maxSize):\(selection.thumbnailOptions.quality)" : "")
         return selection.isEmpty ? EstimateKey(inputBytes: inputBytes) :
-            EstimateKey(inputBytes: inputBytes, pipeline: selection.includesThumbnail ? "image-steps-v1" : "coreml-v1", modelID: profile)
+            EstimateKey(inputBytes: inputBytes, pipeline: selection.usesGGUF ? "gguf-embedding-v1" : (selection.includesThumbnail ? "image-steps-v1" : "coreml-v1"), modelID: profile)
     }
 
     func activeJobs() -> [JobObservation] {
@@ -468,10 +558,10 @@ actor WorkerService {
                 waiting.append(Job(
                     id: id, waitMS: waitMS, selection: selection, request: JobRequestSummary(
                         contentType: String(contentType.prefix(128)), inputBytes: imageData.count,
-                        mode: selection.isEmpty ? "metadata" : (selection.models.isEmpty ? "stateless" : "coreml"), waitMS: waitMS, maxBudgetMS: maxBudgetMS, analysisModule: "analyze.wasm", models: selection.models, steps: selection.steps,
+                        mode: selection.isEmpty ? "metadata" : (selection.models.isEmpty ? "stateless" : (selection.usesGGUF ? "gguf" : "coreml")), waitMS: waitMS, maxBudgetMS: maxBudgetMS, analysisModule: "analyze.wasm", models: selection.models, steps: selection.steps,
                         thumbMaxSize: selection.includesThumbnail ? selection.thumbnailOptions.maxSize : nil,
                         thumbQuality: selection.includesThumbnail ? selection.thumbnailOptions.quality : nil,
-                        detectionOptions: selection.models.contains(where: YOLOMetadata.roles.contains) ? selection.detectionOptions : nil
+                        detectionOptions: selection.models.contains(where: { !["siglip", "dino", "ccip", "danbooru"].contains($0) && selection.backendProfiles[$0] == nil }) ? selection.detectionOptions : nil
                     ), key: key, budget: maxBudgetMS, data: imageData,
                     submittedAt: DispatchTime.now().uptimeNanoseconds, continuation: continuation
                 ))
@@ -489,7 +579,7 @@ actor WorkerService {
     }
 
     private func drain() async {
-        while !waiting.isEmpty {
+        while !waiting.isEmpty && !modelMaintenance {
             refreshState()
             let job = waiting.removeFirst()
             guard accepting, machine.state != .conserving else {
@@ -580,7 +670,8 @@ actor WorkerService {
                         "postprocess_ms": output.inference?.postprocessMS ?? 0, "total_ms": totalMS],
                     detections: output.inference?.detections, modelRole: output.inference?.modelRole,
                     coremlVerified: output.inference?.coremlVerified, modelStatus: output.inference?.modelStatus,
-                    letterbox: output.inference?.detectionGeometry, cacheEvents: output.inference?.cacheEvents ?? [], cascadeDetections: output.inference?.cascadeDetections
+                    letterbox: output.inference?.detectionGeometry, cacheEvents: output.inference?.cacheEvents ?? [], cascadeDetections: output.inference?.cascadeDetections,
+                    pluginOutputs: output.pluginOutputs
                 )), trace: accessTrace(job, state: .completed, result: output.wasm.status,
                                       image: output.image, wasm: output.wasm, durationMS: totalMS,
                                       executedModels: output.inference?.executedModels ?? [], summary: output.inference?.summary ?? InferenceSummary(),

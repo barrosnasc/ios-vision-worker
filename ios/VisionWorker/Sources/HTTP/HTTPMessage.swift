@@ -134,7 +134,9 @@ struct HTTPRequestParser {
             if path == "/ws/stream", requestLine[2] != "HTTP/1.1" { throw malformed() }
             let segments = path.split(separator: "/")
             let emptyCancel = segments.count == 3 && segments[0] == "jobs" && segments[2] == "cancel"
-            if method == "POST", headers["content-length"] == nil, !emptyCancel {
+            let emptyRollback = segments.count == 3 && ["modules", "models"].contains(String(segments[0])) && segments[2] == "rollback"
+            let upload = method == "PUT" && segments.count == 2 && (segments[0] == "modules" || segments[0] == "models")
+            if (method == "POST" && !emptyCancel && !emptyRollback || upload), headers["content-length"] == nil {
                 throw HTTPFailure(status: 411, code: "length_required", message: "Informe Content-Length.")
             }
             let rawLength = headers["content-length"] ?? "0"

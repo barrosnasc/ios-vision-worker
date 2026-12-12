@@ -30,7 +30,7 @@ final class AppState: ObservableObject {
     let appVersion: String
 
     private let worker = WorkerService()
-    private let uiRenderer = OLEDUIRenderer()
+    private let uiRenderer = OLEDUIRenderer(registry: .shared)
     private var monitorTask: Task<Void, Never>?
     private var displayGuardTask: Task<Void, Never>?
     private var layoutTask: Task<Void, Never>?

@@ -109,6 +109,12 @@ Preservar o alvo único de aplicação e o IPA Release sem assinatura.
 
 ## Regras para alterações
 
+Modelos novos devem ser instaláveis por manifestos/perfis e arquivos, sem adicionar
+nomes, pesos, dimensões ou prompts ao código Swift/C++. Implementar backends por
+arquitetura/contrato; uma arquitetura já suportada não exige novo IPA por modelo.
+Validar explicitamente os limites de cada backend. O primeiro perfil GGUF é WeMM;
+ele é configuração externa ao app, não uma exceção com código dedicado.
+
 Ferramentas pessoais de publicação e suas configurações ficam fora deste
 repositório. Não versionar caminhos locais, contas pessoais ou configuração
 de serviços do computador.
