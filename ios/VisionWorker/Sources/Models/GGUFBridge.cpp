@@ -72,6 +72,7 @@ VWGGUF * vw_gguf_open(const char * language, const char * projector, VWGGUFOptio
         cp.embeddings = true;
         cp.pooling_type = options.pooling == 0 ? LLAMA_POOLING_TYPE_LAST : (options.pooling == 1 ? LLAMA_POOLING_TYPE_MEAN : LLAMA_POOLING_TYPE_CLS);
         cp.offload_kqv = options.metal;
+        cp.op_offload = options.metal;
         cp.abort_callback = cancelled;
         cp.abort_callback_data = token;
         runtime->context = llama_init_from_model(runtime->model, cp);

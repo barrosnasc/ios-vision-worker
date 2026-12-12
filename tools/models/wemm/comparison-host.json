@@ -1,0 +1,162 @@
+{
+  "date": "2026-12-12",
+  "scope": "Host smoke comparison of complete image pipelines; not iOS certification or retrieval accuracy.",
+  "gguf_runtime_revision": "88aaf325a7026ac1127d0897394b0a3d6413dc2a",
+  "gguf_package_revision": "ebd81b29209c4f40755ba8e252d88ac9ac1585c7",
+  "bridge_vs_gguf_server": {
+    "model": "wemm-embedding-omni-0.9b-q8_0",
+    "target": "host_bridge",
+    "minimum_cosine": 0.999,
+    "samples": [
+      {
+        "image_sha256": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+        "prepared_size": [
+          512,
+          512
+        ],
+        "cosine": 1.0,
+        "max_absolute_error": 0.0,
+        "elapsed_s": 2.2124881869999626,
+        "metrics": null,
+        "passed": true
+      },
+      {
+        "image_sha256": "596aa1e7cb875eb79f437e310381d26b338a81c2da23439704a73c4651e8c4bb",
+        "prepared_size": [
+          448,
+          288
+        ],
+        "cosine": 1.0,
+        "max_absolute_error": 0.0,
+        "elapsed_s": 1.028699019999749,
+        "metrics": null,
+        "passed": true
+      },
+      {
+        "image_sha256": "cc02f8ca188b167c775a7101b5d767d1e71792cf762c33d6fa15a4599b5a8de7",
+        "prepared_size": [
+          608,
+          384
+        ],
+        "cosine": 1.0000000000000002,
+        "max_absolute_error": 0.0,
+        "elapsed_s": 1.7869193029996495,
+        "metrics": null,
+        "passed": true
+      },
+      {
+        "image_sha256": "908fd8742b7bdc52c79b4472a105686baff7101440eda6d16ff5b3e024b0181a",
+        "prepared_size": [
+          608,
+          384
+        ],
+        "cosine": 1.0000000000000002,
+        "max_absolute_error": 0.0,
+        "elapsed_s": 1.7115218980002282,
+        "metrics": null,
+        "passed": true
+      }
+    ],
+    "passed": true
+  },
+  "hf_vs_gguf": {
+    "comparison": "complete_image_pipelines",
+    "reference_model_file": "language-Q8_0.gguf",
+    "torch": "2.15.0+cu132",
+    "transformers": "5.11.0",
+    "device": "NVIDIA GeForce RTX 5070",
+    "samples": [
+      {
+        "checkpoint": "WeMM-Embedding-Omni-0.9B",
+        "image_sha256": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+        "cosine_vs_gguf": 0.9866457134241232,
+        "max_absolute_error": 0.01574440044544669,
+        "elapsed_s": 1.379174289999355
+      },
+      {
+        "checkpoint": "WeMM-Embedding-Omni-0.9B",
+        "image_sha256": "596aa1e7cb875eb79f437e310381d26b338a81c2da23439704a73c4651e8c4bb",
+        "cosine_vs_gguf": 0.9835650793262616,
+        "max_absolute_error": 0.02014097082745689,
+        "elapsed_s": 0.11475215300015407
+      },
+      {
+        "checkpoint": "WeMM-Embedding-Omni-0.9B",
+        "image_sha256": "cc02f8ca188b167c775a7101b5d767d1e71792cf762c33d6fa15a4599b5a8de7",
+        "cosine_vs_gguf": 0.974369308403082,
+        "max_absolute_error": 0.030848836729763,
+        "elapsed_s": 0.13897524300045916
+      },
+      {
+        "checkpoint": "WeMM-Embedding-Omni-0.9B",
+        "image_sha256": "908fd8742b7bdc52c79b4472a105686baff7101440eda6d16ff5b3e024b0181a",
+        "cosine_vs_gguf": 0.981948218194313,
+        "max_absolute_error": 0.02395844693084402,
+        "elapsed_s": 0.12268933199993626
+      },
+      {
+        "checkpoint": "WeMM-Embedding-Omni-0.9B-FP8",
+        "image_sha256": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+        "cosine_vs_gguf": 0.9859262900056184,
+        "max_absolute_error": 0.01938686347330436,
+        "elapsed_s": 0.10346041100001457,
+        "cosine_vs_first_checkpoint": 0.9986898462730048
+      },
+      {
+        "checkpoint": "WeMM-Embedding-Omni-0.9B-FP8",
+        "image_sha256": "596aa1e7cb875eb79f437e310381d26b338a81c2da23439704a73c4651e8c4bb",
+        "cosine_vs_gguf": 0.9824083706970446,
+        "max_absolute_error": 0.020195023582313273,
+        "elapsed_s": 0.12337053099963669,
+        "cosine_vs_first_checkpoint": 0.998869767016072
+      },
+      {
+        "checkpoint": "WeMM-Embedding-Omni-0.9B-FP8",
+        "image_sha256": "cc02f8ca188b167c775a7101b5d767d1e71792cf762c33d6fa15a4599b5a8de7",
+        "cosine_vs_gguf": 0.9757489646257071,
+        "max_absolute_error": 0.030296682405676192,
+        "elapsed_s": 0.12552657600008388,
+        "cosine_vs_first_checkpoint": 0.9989052866577552
+      },
+      {
+        "checkpoint": "WeMM-Embedding-Omni-0.9B-FP8",
+        "image_sha256": "908fd8742b7bdc52c79b4472a105686baff7101440eda6d16ff5b3e024b0181a",
+        "cosine_vs_gguf": 0.981287439142025,
+        "max_absolute_error": 0.025350127036665435,
+        "elapsed_s": 0.12416191499960405,
+        "cosine_vs_first_checkpoint": 0.999260919291061
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "WeMM-Embedding-Omni-0.9B",
+        "sha256": "31da1f3998c44fb90a5bcd4ae3be6c99ccfbaa96f36fb33f928cc52b91d93e34",
+        "revision": "00dba0629250efbe7947dab08b010f05c147c0bf"
+      },
+      {
+        "name": "WeMM-Embedding-Omni-0.9B-FP8",
+        "sha256": "da5a6ba7806c065faccdb7f71fe4f84bd71d04d3e45bd0349837a6eec6418fc7",
+        "revision": "1d63010145018abd6a7e5a91a20bfb44502fac12"
+      }
+    ]
+  },
+  "official_hf_weight_verification": [
+    {
+      "variant": "WeMM-Embedding-Omni-0.9B",
+      "revision": "00dba0629250efbe7947dab08b010f05c147c0bf",
+      "sha256": "31da1f3998c44fb90a5bcd4ae3be6c99ccfbaa96f36fb33f928cc52b91d93e34",
+      "bytes": 1921263018
+    },
+    {
+      "variant": "WeMM-Embedding-Omni-0.9B-FP8",
+      "revision": "1d63010145018abd6a7e5a91a20bfb44502fac12",
+      "sha256": "da5a6ba7806c065faccdb7f71fe4f84bd71d04d3e45bd0349837a6eec6418fc7",
+      "bytes": 1657030450
+    }
+  ],
+  "cancellation": {
+    "cancelled_vector_suppressed": true,
+    "runtime_reused_after_draining": true,
+    "cosine_after_cancel": 1.0
+  }
+}
