@@ -174,7 +174,7 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
         let sample = resources()
         guard !sample.thermal.requiresConservation, sample.availableMemoryBytes >= WorkerStateMachine.lowMemoryBytes,
               (sample.processMemoryBytes ?? 0) < ModelBudget.processMemoryCeilingBytes else {
-            throw WorkerRejection(code: "conserving", message: "Core ML suspenso por pressão térmica/memória.", retryAfter: 2)
+            throw WorkerRejection(code: "conserving", message: "Inferência suspensa por pressão térmica/memória.", retryAfter: 2)
         }
     }
     func run(imageData: Data, metadata: ImageMetadata, selection: PipelineSelection) async throws -> InferenceResult {
@@ -303,6 +303,9 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
                         finishStage()
                         try check(cancellation, generation: generation)
                         let sample = resources()
+                        guard metadata.width > 0, metadata.height > 0, metadata.width <= 40_000_000 / metadata.height else {
+                            throw InferenceError(code: "image_too_large", message: "Inferência limitada a 40 megapixels.")
+                        }
                         let bitmapBytes = UInt64(max(0, metadata.width)) * UInt64(max(0, metadata.height)) * 16 + WorkerStateMachine.lowMemoryBytes
                         guard bitmapBytes < ModelBudget.processMemoryCeilingBytes,
                               sample.availableMemoryBytes > bitmapBytes,
@@ -447,7 +450,8 @@ final class CoreMLRunner: ImageInference, @unchecked Sendable {
             finishStage()
             let cause: any Error
             if error is InferenceError || error is WorkerRejection || error is CancellationError { cause = error }
-            else { cause = InferenceError(code: "coreml_failed", message: "Falha ao compilar, carregar ou executar o modelo Core ML.") }
+            else { cause = InferenceError(code: selection.usesGGUF ? "gguf_failed" : "coreml_failed",
+                message: selection.usesGGUF ? "Falha ao carregar ou executar o pacote GGUF." : "Falha ao compilar, carregar ou executar o modelo Core ML.") }
             throw InferenceExecutionFailure(cause: cause, executedModels: result.executedModels, summary: result.summary)
         }
         return result

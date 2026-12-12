@@ -358,7 +358,8 @@ actor WorkerService {
         let existing = Set(result.map(\.role))
         for profile in await cache.ggufProfiles() where !existing.contains(profile.role) {
             result.append(DynamicModelSummary(role: profile.role, kind: profile.kind, weightClass: "heavy",
-                sha256: profile.digest, source: "documents", loadedInCache: active.contains(profile.role), hasRollback: false))
+                sha256: profile.digest, source: "documents", loadedInCache: active.contains(profile.role), hasRollback: false,
+                backend: profile.backend, modelID: profile.modelID, dimension: profile.dimension, revision: profile.revision))
         }
         if let bundle = Bundle.main.resourceURL?.appending(path: "models") {
             for role in YOLOMetadata.roles + ["siglip", "dino", "ccip"] where !existing.contains(role) {

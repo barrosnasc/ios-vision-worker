@@ -47,8 +47,10 @@ VWGGUF * vw_gguf_open(const char * language, const char * projector, VWGGUFOptio
         static std::once_flag initialized;
         std::call_once(initialized, [] { llama_backend_init(); });
         if (!options.dimension || options.dimension > 8192 || options.context_tokens < 512 || options.context_tokens > 32768 ||
-            options.batch_tokens < 32 || options.batch_tokens > 2048 || !options.threads || options.threads > 8 ||
+            options.batch_tokens < 32 || options.batch_tokens > 2048 || options.batch_tokens > options.context_tokens || !options.threads || options.threads > 8 ||
             !options.patch_multiple || options.patch_multiple > 64 || !options.maximum_image_tokens || options.maximum_image_tokens > 8192 ||
+            !options.minimum_image_tokens || options.minimum_image_tokens > options.maximum_image_tokens ||
+            options.maximum_image_tokens + 128 > options.context_tokens ||
             options.pooling < 0 || options.pooling > 2) throw std::runtime_error("Invalid GGUF runtime options.");
         auto runtime = std::make_unique<VWGGUF>();
         runtime->options = options;

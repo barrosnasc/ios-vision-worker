@@ -4,7 +4,7 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão **0.5.2 (21)** acrescenta coexistência de modelos leves por orçamento
+A versão **0.5.2 (22)** acrescenta o backend GGUF de embeddings por manifesto e mantém a coexistência de modelos leves por orçamento
 de memória e WebSocket binário v1 para YOLO/cascata ALPR e embeddings, com
 créditos e cancelamento cooperativo. Mantém as correções da interface, dos previews
 em RAM e da navegação Acessos → Dados introduzidas na versão 0.5.1, além do
@@ -1601,3 +1601,16 @@ python tools/compare_wemm.py --worker http://IP_DO_IPHONE:8085 \
 O relatório contém hashes e métricas, sem vetores/imagens. O limite padrão de
 cosseno é 0,999. `--native-library` permite testar a ponte C++ no host antes do
 build Apple; esse teste não substitui a medição com ImageIO e o runtime no iPhone.
+
+Medição de preparação em 12/12/2026, com astronaut/chelsea/coffee e JPEG com EXIF:
+a ponte C++ CPU reproduziu exatamente os quatro vetores do servidor GGUF CPU
+(erro absoluto máximo zero). Comparando os pipelines completos com os checkpoints
+HF oficiais na RTX 5070, o cosseno contra GGUF foi 0,974369–0,986646 para BF16 e
+0,975749–0,985926 para FP8; FP8 contra BF16 ficou em 0,998690–0,999261.
+Transformers 5.11.0, PyTorch 2.15.0+cu132, SDPA, vetores completos 1024d.
+Os pesos HF foram conferidos por SHA-256 contra a revisão/LFS oficial. Essas
+comparações incluem diferenças de runtime e processamento visual: não isolam
+o efeito da quantização e não medem qualidade de recuperação. Não misturar
+identidades nos índices. Relatórios locais: `build/wemm-host-independent.json` e
+`build/wemm-pipeline-comparison.json`; nenhum deles certifica o iPhone.
+`tools/compare_hf_gguf.py` permite repetir a comparação dos checkpoints locais.

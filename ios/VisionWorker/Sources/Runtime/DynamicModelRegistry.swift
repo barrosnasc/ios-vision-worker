@@ -39,9 +39,14 @@ struct DynamicModelSummary: Codable, Sendable {
     let source: String
     let loadedInCache: Bool
     let hasRollback: Bool
+    var backend: String? = nil
+    var modelID: String? = nil
+    var dimension: Int? = nil
+    var revision: String? = nil
     enum CodingKeys: String, CodingKey {
         case role, kind, sha256, source
         case weightClass = "weight_class", loadedInCache = "loaded_in_cache", hasRollback = "has_rollback"
+        case backend, modelID = "model_id", dimension, revision
     }
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -51,6 +56,10 @@ struct DynamicModelSummary: Codable, Sendable {
         else { try container.encodeNil(forKey: .sha256) }
         try container.encode(source, forKey: .source); try container.encode(loadedInCache, forKey: .loadedInCache)
         try container.encode(hasRollback, forKey: .hasRollback)
+        try container.encodeIfPresent(backend, forKey: .backend)
+        try container.encodeIfPresent(modelID, forKey: .modelID)
+        try container.encodeIfPresent(dimension, forKey: .dimension)
+        try container.encodeIfPresent(revision, forKey: .revision)
     }
 }
 

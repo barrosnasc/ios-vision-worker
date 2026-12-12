@@ -20,7 +20,7 @@ struct PipelineSelection: Codable, Equatable, Sendable {
     var isEmpty: Bool { steps.isEmpty }
     var profile: String {
         let base = steps.sorted().joined(separator: "+") + backendProfiles.sorted { $0.key < $1.key }.map { ":" + $0.key + ":" + $0.value }.joined()
-        guard models.contains(where: { !["siglip", "dino", "ccip", "danbooru"].contains($0) }) else { return base }
+        guard models.contains(where: { !["siglip", "dino", "ccip", "danbooru"].contains($0) && backendProfiles[$0] == nil }) else { return base }
         return base + (cascadeRole.map { ":cascade:" + $0 } ?? "") + ":\(detectionOptions.compute.rawValue):\(detectionOptions.confidence):\(detectionOptions.iou):\(detectionOptions.classAgnostic):\(detectionOptions.fallbackCPU)"
     }
 

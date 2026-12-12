@@ -104,6 +104,8 @@ def main():
     parser.add_argument("--minimum-cosine", type=float, default=0.999)
     parser.add_argument("images", nargs="+", type=Path)
     args = parser.parse_args()
+    if args.native_library and args.models is None:
+        parser.error("--models is required with --native-library")
     props = request(args.reference.rstrip("/") + "/props")
     if Path(props.get("model_path", "")).name != "language-Q8_0.gguf" or not props.get("modalities", {}).get("vision"):
         raise ValueError("Reference must serve official Q8_0 with vision")
