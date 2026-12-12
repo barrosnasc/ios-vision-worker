@@ -1,0 +1,239 @@
+{
+  "date": "2026-12-12",
+  "device": "iPhone 17",
+  "app_version": "0.6.0",
+  "build": "22",
+  "source_commit": "891c85fda341ab19edea135b97434b726fd7c687",
+  "compute": "cpu_only",
+  "threads": 4,
+  "model_profile": "profile.json",
+  "scope": "Real image jobs on iPhone versus pinned GGUF CPU server. Small sample; JPEG failed 0.999 threshold; not production parity certification.",
+  "image_pipeline_comparison": {
+    "model": "wemm-embedding-omni-0.9b-q8_0",
+    "target": "iphone",
+    "minimum_cosine": 0.999,
+    "samples": [
+      {
+        "image_sha256": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+        "prepared_size": [
+          512,
+          512
+        ],
+        "cosine": 0.9999318331348148,
+        "max_absolute_error": 0.0011647801044637751,
+        "elapsed_s": 17.573847564999596,
+        "metrics": {
+          "thumbnail_ms": 0,
+          "metadata_ms": 0.757416,
+          "decode_ms": 12.048915999999998,
+          "total_ms": 17400.950291,
+          "execution_ms": 17400.92425,
+          "input_bytes": 791555,
+          "postprocess_ms": 0,
+          "queue_wait_ms": 0.026041,
+          "load_ms": 13857.745292,
+          "infer_ms": 3396.844625
+        },
+        "passed": true
+      },
+      {
+        "image_sha256": "596aa1e7cb875eb79f437e310381d26b338a81c2da23439704a73c4651e8c4bb",
+        "prepared_size": [
+          448,
+          288
+        ],
+        "cosine": 0.9996959365901862,
+        "max_absolute_error": 0.0026871991296852915,
+        "elapsed_s": 1.896911055999226,
+        "metrics": {
+          "queue_wait_ms": 73.840916,
+          "total_ms": 1845.566875,
+          "decode_ms": 22.457499,
+          "thumbnail_ms": 0,
+          "input_bytes": 240512,
+          "postprocess_ms": 0,
+          "metadata_ms": 6.570958,
+          "execution_ms": 1771.725959,
+          "infer_ms": 1737.953417,
+          "load_ms": 0.0015
+        },
+        "passed": true
+      },
+      {
+        "image_sha256": "cc02f8ca188b167c775a7101b5d767d1e71792cf762c33d6fa15a4599b5a8de7",
+        "prepared_size": [
+          608,
+          384
+        ],
+        "cosine": 0.9998853018178103,
+        "max_absolute_error": 0.001930456817567018,
+        "elapsed_s": 2.9414924339998834,
+        "metrics": {
+          "load_ms": 0.0015,
+          "queue_wait_ms": 0.040625,
+          "total_ms": 2827.321042,
+          "thumbnail_ms": 0,
+          "input_bytes": 466706,
+          "infer_ms": 2772.367459,
+          "postprocess_ms": 0,
+          "metadata_ms": 0.545875,
+          "execution_ms": 2827.280417,
+          "decode_ms": 33.066666000000005
+        },
+        "passed": true
+      },
+      {
+        "image_sha256": "908fd8742b7bdc52c79b4472a105686baff7101440eda6d16ff5b3e024b0181a",
+        "prepared_size": [
+          608,
+          384
+        ],
+        "cosine": 0.9980882056599686,
+        "max_absolute_error": 0.006694020482681719,
+        "elapsed_s": 2.9639359890006745,
+        "metrics": {
+          "thumbnail_ms": 0,
+          "metadata_ms": 0.621542,
+          "decode_ms": 34.024916999999995,
+          "total_ms": 2818.368291,
+          "execution_ms": 2818.333083,
+          "input_bytes": 41642,
+          "postprocess_ms": 0,
+          "queue_wait_ms": 0.035208,
+          "load_ms": 0.001833,
+          "infer_ms": 2768.315917
+        },
+        "passed": false
+      }
+    ],
+    "passed": false
+  },
+  "jpeg_decode_isolation": {
+    "model": "wemm-embedding-omni-0.9b-q8_0",
+    "target": "iphone",
+    "minimum_cosine": 0.999,
+    "samples": [
+      {
+        "image_sha256": "513d047a08a00fa9c553a9dee2bd07541a1d8ae7b28a634fbbdcac47d57adc7c",
+        "prepared_size": [
+          608,
+          384
+        ],
+        "cosine": 0.9999104674625466,
+        "max_absolute_error": 0.0013105679628505965,
+        "elapsed_s": 2.769331813999088,
+        "metrics": {
+          "infer_ms": 2667.158041,
+          "load_ms": 0.001542,
+          "decode_ms": 32.855875,
+          "execution_ms": 2714.331167,
+          "metadata_ms": 0.36175,
+          "input_bytes": 389029,
+          "thumbnail_ms": 0,
+          "total_ms": 2714.357208,
+          "postprocess_ms": 0,
+          "queue_wait_ms": 0.026041
+        },
+        "passed": true
+      },
+      {
+        "image_sha256": "a7764c745ea9ad02edc14754a1538f8baa30056e802e7112c284acae8484a35b",
+        "prepared_size": [
+          608,
+          384
+        ],
+        "cosine": 0.9980882056599686,
+        "max_absolute_error": 0.006694020482681719,
+        "elapsed_s": 2.811915742000565,
+        "metrics": {
+          "infer_ms": 2702.245875,
+          "load_ms": 0.001333,
+          "total_ms": 2742.619958,
+          "thumbnail_ms": 0,
+          "queue_wait_ms": 0.028875,
+          "decode_ms": 28.828875999999998,
+          "postprocess_ms": 0,
+          "metadata_ms": 0.397709,
+          "input_bytes": 41606,
+          "execution_ms": 2742.591083
+        },
+        "passed": false
+      }
+    ],
+    "passed": false
+  },
+  "cancellation": {
+    "target": "iphone",
+    "version": "0.6.0 (22)",
+    "active_job_observed_inferring": true,
+    "terminal_state": "cancelled",
+    "http_status": 409,
+    "no_vector_after_cancel": true,
+    "next_job_succeeded": true,
+    "next_job_dimension": 1024,
+    "next_job_norm": 1.000000000457572,
+    "next_job_metrics": {
+      "infer_ms": 2920.336625,
+      "load_ms": 2032.471625,
+      "decode_ms": 6.245334000000001,
+      "execution_ms": 4999.534125,
+      "metadata_ms": 0.347667,
+      "input_bytes": 791555,
+      "thumbnail_ms": 0,
+      "total_ms": 5009.273709,
+      "postprocess_ms": 0,
+      "queue_wait_ms": 9.739584
+    },
+    "observation_after": {
+      "active_models": [
+        "wemm"
+      ],
+      "slot_metrics": {
+        "consecutive_switches": 0,
+        "switches": 0,
+        "last_cold_load_ms": 2032.460542,
+        "cold_loads": 5,
+        "previous_model": "wemm"
+      },
+      "active_model": "wemm",
+      "phase": "thumbnail",
+      "compute_units": "cpu_only",
+      "eviction_events": [
+        {
+          "disposition": "evicted",
+          "fallback_cpu": false,
+          "model": "wemm"
+        },
+        {
+          "disposition": "evicted",
+          "fallback_cpu": false,
+          "model": "wemm"
+        },
+        {
+          "disposition": "evicted",
+          "fallback_cpu": false,
+          "model": "wemm"
+        },
+        {
+          "disposition": "evicted",
+          "fallback_cpu": false,
+          "model": "wemm"
+        }
+      ],
+      "model_status": "gguf_device_unverified"
+    },
+    "counter_isolation": "Not asserted: other LAN clients active"
+  },
+  "estimate_after_measurements": {
+    "estimated_ms": 9610.254624878402,
+    "confidence": "calibrated",
+    "samples": 5,
+    "stages": {
+      "load_ms": 6426.639760859201,
+      "decode_ms": 14.790914672,
+      "infer_ms": 3070.7501804496005,
+      "total_ms": 9610.254624878402,
+      "thumbnail_ms": 0
+    }
+  }
+}

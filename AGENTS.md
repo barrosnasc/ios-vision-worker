@@ -119,6 +119,30 @@ Ferramentas pessoais de publicação e suas configurações ficam fora deste
 repositório. Não versionar caminhos locais, contas pessoais ou configuração
 de serviços do computador.
 
+### Entrega pelo AltStore
+
+- Incrementar `MARKETING_VERSION` e/ou `CURRENT_PROJECT_VERSION` em `project.yml`
+  antes do build de uma atualização; conferir a versão/build no IPA resultante.
+- Antes de pedir instalação manual de um IPA, verificar o publicador local e a
+  fonte já usada pelo AltStore. O processo automático acompanha `main`; um build
+  aprovado em outra branch não será publicado automaticamente. Nesse caso,
+  publicar explicitamente o run aprovado pelo mesmo mecanismo de validação,
+  preservando as demais entradas e versões da fonte.
+- Validar o SHA do commit, sucesso do CI, bundle ID, versão/build, ausência de
+  assinatura/extensões e SHA-256 do IPA e do asset publicado. Confirmar por nova
+  leitura que a fonte oferece a versão e o download esperados antes de anunciar
+  a atualização como disponível.
+- Conferir também a URL pública `raw.githubusercontent.com` consumida pelo
+  AltStore, além da API do GitHub: caches podem servir a versão anterior.
+  Se houver divergência, informar a propagação pendente e oferecer o release
+  verificado ou a fonte fixada no commit publicado, sem confundir publicação
+  no repositório com disponibilidade em todos os caches.
+- Publicação na fonte e instalação são etapas distintas: assinatura/atualização
+  ocorre pelo AltStore. Preservar o mesmo app e seus Documents; não afirmar que
+  a versão está instalada ou que houve inferência no iPhone sem verificar.
+- Manter scripts, caminhos, contas e configuração do publicador fora do
+  repositório; registrar aqui somente o contrato e as verificações de entrega.
+
 1. Manter sempre compilável por `xcodebuild`, inclusive Release para dispositivo,
    com `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""`.
    `project.yml` é a fonte de verdade; não editar `.xcodeproj` manualmente.

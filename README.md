@@ -1565,7 +1565,8 @@ cliente Elixir: `language-Q8_0.gguf` (1.268.517.216 bytes) e `mmproj.gguf`
 normalizado por L2. O prompt, EOS especial e pooling last preservam o contrato
 GGUF. A receita segue o helper Pillow do cliente: RGB, bicúbico, múltiplos de
 32, 64–8192 tokens visuais e **sem transposição EXIF** nesse perfil. O decoder
-ImageIO ainda precisa ser comparado no iPhone com imagens reais.
+ImageIO foi comparado no iPhone com imagens reais; a diferença de JPEG descrita
+abaixo impede afirmar paridade geral com Pillow.
 
 ```sh
 curl --fail-with-body -H 'Content-Type: image/jpeg' --data-binary @foto.jpg \
@@ -1614,3 +1615,27 @@ o efeito da quantização e não medem qualidade de recuperação. Não misturar
 identidades nos índices. Relatórios locais: `build/wemm-host-independent.json` e
 `build/wemm-pipeline-comparison.json`; nenhum deles certifica o iPhone.
 `tools/compare_hf_gguf.py` permite repetir a comparação dos checkpoints locais.
+
+Medição no iPhone 17, app **0.6.0 (22)**, CPU com quatro threads e os mesmos
+pesos/perfil: os três PNG tiveram cossenos **0,999696–0,999932** contra o
+servidor GGUF CPU. A primeira carga levou **13,86 s**; as inferências levaram
+**1,74–3,40 s**, conforme imagem, com reutilização do modelo e sem nova carga
+de pesos nas chamadas seguintes. Esses tempos são das amostras, não um benchmark
+de carga sustentada.
+
+O JPEG com EXIF ficou em **0,998088**, abaixo do limite 0,999. Remover somente
+o EXIF, preservando os dados JPEG comprimidos, produziu o mesmo resultado.
+Decodificar esse JPEG com Pillow e enviar RGB em PNG elevou o cosseno para
+**0,999910**. A diferença aponta para o decode JPEG ImageIO/Pillow; não foi
+atribuída a uma transposição EXIF. Para comparar índices que usam Pillow,
+padronizar a decodificação no cliente e transportar PNG evita essa diferença
+observada, sem garantir outros formatos ou imagens. O status continua
+`gguf_device_unverified`: quatro amostras não certificam paridade de produção.
+As medições ficam em `tools/models/wemm/comparison-device.json`, sem pixels
+ou vetores.
+
+O cancelamento cooperativo também foi exercitado durante a inferência no
+iPhone: estado terminal `cancelled`, HTTP 409, sem vetor devolvido. A chamada
+seguinte concluiu com vetor 1024d de norma L2 ~1, após recarregar o modelo
+liberado pelo cancelamento. Outros clientes LAN estavam enviando thumbnails;
+os contadores globais não foram usados como evidência isolada desse teste.
