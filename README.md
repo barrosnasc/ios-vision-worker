@@ -4,7 +4,7 @@ O app SwiftUI recebe imagens pela LAN, lê metadados via ImageIO e
 analisa-os com um módulo WebAssembly real (`analyze.wasm`), podendo também
 validá-los com uma regra local (`validate.wasm`). O worker mantém uma FIFO serial,
 aplica limites térmicos e de memória e estima durações por perfil de entrada.
-A versão **0.5.2 (22)** acrescenta o backend GGUF de embeddings por manifesto e mantém a coexistência de modelos leves por orçamento
+A versão **0.6.0 (22)** acrescenta o backend GGUF de embeddings por manifesto e mantém a coexistência de modelos leves por orçamento
 de memória e WebSocket binário v1 para YOLO/cascata ALPR e embeddings, com
 créditos e cancelamento cooperativo. Mantém as correções da interface, dos previews
 em RAM e da navegação Acessos → Dados introduzidas na versão 0.5.1, além do
